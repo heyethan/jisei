@@ -16,6 +16,11 @@ extension View {
 
 private let margin: CGFloat = 24
 
+extension View {
+    /// A sub-screen's primary button: bottom-right, one 24 pt group gap below the 16 pt-spaced content.
+    func actionRow() -> some View { HStack { Spacer(); self }.padding(.top, 8) }
+}
+
 /// Glass controls blend inside one container on macOS 26; older systems get the plain content.
 struct GlassGroup<Content: View>: View {
     @ViewBuilder var content: Content
@@ -29,8 +34,8 @@ struct GlassGroup<Content: View>: View {
 /// nil = fit the content (add/extend/emergency: fixed heights left empty bands; emergency also grows per step).
 private func height(_ s: Screen) -> CGFloat? {
     switch s {
-    case .home: 320
-    case .running: 372
+    case .home: 328
+    case .running: 384
     case .blocklist: 460
     case .add, .extend, .emergency: nil
     }
@@ -151,7 +156,7 @@ struct Footer: View {
     let buttonTitle: String
     let action: () -> Void
     var body: some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline) {
             Text(model.summary).foregroundStyle(Color.quiet).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             Button(buttonTitle, action: action).secondaryButton().controlSize(.large).reveal(0.18, x: 12)
@@ -180,7 +185,7 @@ struct MainView: View {
         @Bindable var model = model
         VStack(spacing: 24) {   // idle has less content than running in the same-size window: more air, not empty bands
             HoldPill(ns: ns, progress: $hold).disabled(model.entries.isEmpty)
-            VStack(spacing: 12) {
+            VStack(spacing: 16) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(Duration.label(minutes: model.minutes)).font(.title3)
                         .contentTransition(.numericText(value: Double(model.minutes)))
@@ -192,7 +197,7 @@ struct MainView: View {
                 HStack(spacing: 8) {
                     ForEach([(25, "25m"), (60, "1h"), (120, "2h"), (240, "4h")], id: \.0) { m, label in
                         let on = model.minutes == m
-                        Button(label) { model.stopIndex = Double(Duration.index(ofMinutes: m)) }
+                        Button { model.stopIndex = Double(Duration.index(ofMinutes: m)) } label: { Text(label).frame(maxWidth: .infinity) }
                             .buttonStyle(GlassButtonStyle(prominent: on, tint: Ramp.at(target).mid, onTint: .white)).focusEffectDisabled()
                             .animation(M.snappy, value: on)
                     }
@@ -226,22 +231,26 @@ struct TimerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: Glyph.timer).font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(Duration.clock(model.remaining))
-                .font(.system(size: 72, weight: .thin).monospacedDigit())
-                .contentTransition(.numericText(countsDown: true))
-                .animation(reduceMotion ? nil : .snappy, value: Int(model.remaining.rounded(.up)))
-                .accessibilityLabel("Time left \(Duration.label(minutes: max(1, Int(model.remaining / 60))))")
-            VStack(spacing: 10) {
+        VStack(spacing: 24) {
+            VStack(spacing: 16) {
+                Image(systemName: Glyph.timer).font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(Duration.clock(model.remaining))
+                    .font(.system(size: 72, weight: .thin).monospacedDigit())
+                    .contentTransition(.numericText(countsDown: true))
+                    .animation(reduceMotion ? nil : .snappy, value: Int(model.remaining.rounded(.up)))
+                    .accessibilityLabel("Time left \(Duration.label(minutes: max(1, Int(model.remaining / 60))))")
+            }
+            // fixedSize: the group is as wide as the button row; the bar (maxWidth) then matches it exactly
+            VStack(spacing: 16) {
                 if let end = model.endsAt { Text("ends \(endsText(end))").foregroundStyle(Color.quiet) }
-                BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(width: 280, height: 3)
+                BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(maxWidth: .infinity).frame(height: 3)
+                HStack(spacing: 12) {
+                    Button("Add to Blocklist") { model.push(.add) }.secondaryButton(morph: ("primary", ns)).reveal(0.12, x: -12)
+                    Button("Extend Block Timer") { model.push(.extend) }.secondaryButton(morph: ("extend", ns)).reveal(0.18, x: 12)
+                }
+                .controlSize(.large)
             }
-            HStack(spacing: 12) {
-                Button("Add to Blocklist") { model.push(.add) }.secondaryButton(morph: ("primary", ns)).reveal(0.12, x: -12)
-                Button("Extend Block Timer") { model.push(.extend) }.secondaryButton(morph: ("extend", ns)).reveal(0.18, x: 12)
-            }
-            .controlSize(.large)
+            .fixedSize(horizontal: true, vertical: false)
             if !model.warnings.isEmpty { Text(model.warnings.joined(separator: " ")).font(.callout).foregroundStyle(.secondary) }
             Notes()
             Footer(buttonTitle: "View Blocklist") { model.push(.blocklist) }
@@ -312,20 +321,18 @@ struct AddView: View {
                 .font(.callout).foregroundStyle(Color.problem).transition(.blurFade)
             }
             Notes()
-            HStack {
-                Spacer()
-                Button { submit() } label: {
-                    ZStack {
-                        if phase == .done { Label("Added", systemImage: "checkmark").transition(.blurFade) }
-                        else { Text("Add").transition(.blurFade) }
-                    }
+            Button { submit() } label: {
+                ZStack {
+                    if phase == .done { Label("Added", systemImage: "checkmark").transition(.blurFade) }
+                    else { Text("Add").transition(.blurFade) }
                 }
-                .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
-                .pending(model.showSpinner && phase == .busy)
-                .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty && phase == .idle)
-                .allowsHitTesting(phase == .idle)
-                .reveal(0.18, x: 12)
             }
+            .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
+            .pending(model.showSpinner && phase == .busy)
+            .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty && phase == .idle)
+            .allowsHitTesting(phase == .idle)
+            .reveal(0.18, x: 12)
+            .actionRow()
         }
         .animation(M.soft, value: problems.count)
         .onAppear { focused = true }
@@ -386,14 +393,12 @@ struct ExtendView: View {
             .onChange(of: index) { haptic(.alignment) }
             .padding(16).panel()
             Notes()
-            HStack {
-                Spacer()
-                Button("Extend") { apply() }
-                    .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
-                    .pending(model.showSpinner && phase == .busy)
-                    .allowsHitTesting(phase == .idle)
-                    .errorFeedback(failed).reveal(0.18, x: 12)
-            }
+            Button("Extend") { apply() }
+                .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
+                .pending(model.showSpinner && phase == .busy)
+                .allowsHitTesting(phase == .idle)
+                .errorFeedback(failed).reveal(0.18, x: 12)
+                .actionRow()
         }
         .onAppear { baseEnd = model.endsAt }
     }
@@ -461,17 +466,21 @@ struct BlocklistView: View {
                     .contentTransition(.numericText(value: Double(n)))
                     .animation(reduceMotion ? nil : M.roll, value: n)
             } trailing: {
+                // borderless menu + our own glass label: .menuStyle(.button) wrapped the circle in ~10 pt of system chrome,
+                // which pushed it in from the search button's right edge
                 Menu {
                     Button("Import…") { importing = true }
                     Divider()
                     Button("Remove All…", role: .destructive) { confirmClear = true }.disabled(n == 0)
-                } label: { Image(systemName: "ellipsis").frame(width: 14, height: 14) }
-                .menuStyle(.button).secondaryButton(circle: true, compact: true).menuIndicator(.hidden).fixedSize()
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 14, height: 14).padding(7).glass(nil, circle: true).contentShape(Circle())
+                }
+                .menuStyle(.borderlessButton).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("More").disabled(locked)
                 .reveal(0.18, x: 12)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 16) {
                 Picker("List type", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
                     Text("Block these").tag(Mode.blocklist)
                     Text("Allow only these").tag(Mode.allowlist)
@@ -513,27 +522,26 @@ struct BlocklistView: View {
                     }
                 }
             }
-            .padding(.top, 12).padding(.horizontal, margin)
+            .padding(.top, 16).padding(.horizontal, margin)
             .animation(reduceMotion ? M.short : M.soft, value: model.mode)
             .animation(reduceMotion ? M.short : M.soft, value: problems.count)
             .animation(reduceMotion ? M.short : M.soft, value: locked)
             .onChange(of: locked) { if locked { searching = false; query = "" } }
 
-            List(visible, id: \.self, selection: $selection) { e in
-                SiteRow(entry: e, canEdit: !locked, fresh: fresh.contains(e)) { remove([e]) }
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(visible, id: \.self) { e in
+                        SiteRow(entry: e, canEdit: !locked, fresh: fresh.contains(e), selected: selection.contains(e)) { remove([e]) }
+                            .onTapGesture { selection = [e] }
+                            .contextMenu { if !locked { Button("Remove", role: .destructive) { remove(selection.contains(e) ? selection : [e]) } } }
+                    }
+                }
+                .padding(.horizontal, 8).padding(.bottom, margin)   // rows start exactly at `margin`; the hover capsule bleeds 8 pt into the clip
             }
-            .listStyle(.plain).scrollContentBackground(.hidden)
-            // the list starts 8 pt below the field and never scrolls under it
-            .contentMargins(.top, 0, for: .scrollContent)
-            .contentMargins(.bottom, margin, for: .scrollContent)
             .noTopEdgeEffect()
-            .padding(.horizontal, margin - 8).padding(.top, 8)
+            .padding(.horizontal, margin - 8).padding(.top, 24)
+            .focusable().focusEffectDisabled()
             .onDeleteCommand { if !locked { remove(selection) } }
-            .contextMenu(forSelectionType: String.self) { items in
-                if !locked && !items.isEmpty { Button("Remove", role: .destructive) { remove(items) } }
-            }
             .overlay {
                 if n == 0 {
                     VStack(spacing: 4) {
@@ -598,6 +606,7 @@ private struct SiteRow: View {
     let entry: String
     let canEdit: Bool
     let fresh: Bool
+    let selected: Bool
     let remove: () -> Void
     @State private var hover = false
     @State private var flash = 0.0
@@ -627,11 +636,14 @@ private struct SiteRow: View {
                 .buttonStyle(QuietButtonStyle(visible: hover)).focusEffectDisabled().accessibilityLabel("Remove \(entry)")
             }
         }
-        .padding(.vertical, 3).padding(.horizontal, 8)
+        .padding(.vertical, 3)
         .background {
-            Capsule().fill(Color.primary.opacity(hover ? 0.06 : 0)).animation(M.snappy, value: hover)
+            Group {
+            Capsule().fill(Color.primary.opacity(selected ? 0.12 : hover ? 0.06 : 0)).animation(M.snappy, value: hover)
             Capsule().fill(Ramp.at(0.19).light.opacity(0.4 * flash))   // added just now: red flash fades over 0.6 s
+            }.padding(.horizontal, -8)
         }
+        // (the highlight capsules above bleed 8 pt past the row so the monogram sits on the field's left edge)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onAppear {
@@ -674,12 +686,14 @@ struct EmergencyView: View {
                         .primaryButton(tint: .red, onTint: .white).controlSize(.large)
                         .pending(model.showSpinner && busy).disabled(phrase != Constants.emergencyPhrase)
                         .allowsHitTesting(!busy).errorFeedback(failed)
+                        .actionRow()
                 }
             } else {
                 Text("You'll wait \(Duration.label(minutes: max(1, model.emergencyDelay / 60))), then type a sentence. The block stays on until then.").foregroundStyle(.secondary)
                 Button("Request Emergency Exit") { run(.requestEmergencyExit, thenHome: false) }
                     .secondaryButton().controlSize(.large).pending(model.showSpinner && busy)
                     .allowsHitTesting(!busy).errorFeedback(failed).reveal(0.18, x: 12)
+                    .actionRow()
             }
             Notes()
         }
