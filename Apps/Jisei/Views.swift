@@ -31,37 +31,105 @@ extension View {
     }
 }
 
+/// Window height per screen; the window is content-sized, so changing it resizes the window.
+private func height(_ s: Screen) -> CGFloat {
+    switch s {
+    case .home, .running: 320
+    case .blocklist: 460
+    case .add: 380
+    case .extend: 340
+    case .emergency: 380
+    }
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var ns
-    var body: some View {
-        GlassGroup {
-            if model.isRunning { TimerView(ns: ns) } else { MainView(ns: ns) }
+
+    private var transition: AnyTransition {
+        if reduceMotion { return .opacity }
+        switch model.motion {
+        case .fade: return .opacity.combined(with: .scale(scale: 0.97))
+        case .push: return .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))
+        case .back: return .asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .move(edge: .trailing).combined(with: .opacity))
         }
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
-            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth, value: model.isRunning)
-            .padding(margin)
-            // compact and a bit taller; same size idle and running so the window never jumps
-            .frame(width: 400, height: 320)
-            // whole window is frosted glass: a behind-window blur (what Finder's sidebar / Control Center use);
-            // title bar blends in via .hiddenTitleBar on the scene
-            .background(FrostedWindow().ignoresSafeArea())
+    }
+
+    var body: some View {
+        let screen = model.screen
+        ZStack {
+            GlassGroup {
+                switch screen {
+                case .home: MainView(ns: ns)
+                case .running: TimerView(ns: ns)
+                case .blocklist: BlocklistView()
+                case .add: AddView { model.add($0) }
+                case .extend: ExtendView()
+                case .emergency: EmergencyView()
+                }
+            }
+            .id(screen)
+            .transition(transition)
+        }
+        .frame(width: 400, height: height(screen))
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth, value: screen)
+        // the block ended under an extend screen: nothing left to extend
+        .onChange(of: model.isRunning) { if !model.isRunning && model.stack.last == .extend { model.goHome() } }
+        // whole window is Liquid Glass (macOS 26) or a behind-window blur; title bar blends in via .hiddenTitleBar on the scene
+        .background(GlassWindow().ignoresSafeArea())
     }
 }
 
-/// Behind-window blur for the whole window; clears the window's own opaque fill so the desktop shows through.
-struct FrostedWindow: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
+/// Whole-window glass: NSGlassEffectView on macOS 26, behind-window blur before; clears the window's own opaque fill.
+struct GlassWindow: NSViewRepresentable {
+    static let radius: CGFloat = 26
+
+    func makeNSView(context: Context) -> NSView {
+        if #available(macOS 26, *) {
+            let v = NSGlassEffectView()
+            v.style = .regular; v.cornerRadius = Self.radius
+            return v
+        }
         let v = NSVisualEffectView()
         v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
         return v
     }
-    func updateNSView(_ v: NSVisualEffectView, context: Context) {
+    func updateNSView(_ v: NSView, context: Context) {
         DispatchQueue.main.async {
             guard let w = v.window else { return }
             w.isOpaque = false; w.backgroundColor = .clear; w.titlebarAppearsTransparent = true
         }
+    }
+}
+
+/// Grouped content sits on a glass panel, concentric with the window (window radius minus padding).
+extension View {
+    @ViewBuilder func panel() -> some View {
+        let r = GlassWindow.radius - margin + 16   // 18
+        if #available(macOS 26, *) { glassEffect(.regular, in: .rect(cornerRadius: r)) }
+        else { background(.thinMaterial, in: RoundedRectangle(cornerRadius: r)) }
+    }
+}
+
+/// Chrome of every pushed screen: glass back chevron (Esc), title, then the content.
+struct SubScreen<Content: View>: View {
+    @Environment(AppModel.self) private var model
+    let title: String
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Button { model.back() } label: { Image(systemName: "chevron.left").frame(width: 14, height: 14) }
+                    .secondaryButton().buttonBorderShape(.circle).controlSize(.large)
+                    .keyboardShortcut(.cancelAction).accessibilityLabel("Back")
+                Text(title).font(.headline)
+                Spacer()
+            }
+            content
+        }
+        // extra top room keeps the back button clear of the traffic lights
+        .padding(.top, 36).padding([.horizontal, .bottom], margin)
     }
 }
 
@@ -89,7 +157,6 @@ struct Notes: View {
 struct MainView: View {
     let ns: Namespace.ID
     @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var model = model
@@ -109,8 +176,9 @@ struct MainView: View {
                        in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Block duration")
             }
             Notes()
-            Footer(buttonTitle: "Edit Blocklist") { openWindow(id: "blocklist") }
+            Footer(buttonTitle: "Edit Blocklist") { model.push(.blocklist) }
         }
+        .padding(margin)
     }
 }
 
@@ -118,10 +186,6 @@ struct TimerView: View {
     let ns: Namespace.ID
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openWindow) private var openWindow
-    @State private var adding = false
-    @State private var extending = false
-
     var body: some View {
         VStack(spacing: 24) {
             Image(systemName: Glyph.timer).font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
@@ -131,118 +195,108 @@ struct TimerView: View {
                 .animation(reduceMotion ? nil : .snappy, value: Int(model.remaining.rounded(.up)))
                 .accessibilityLabel("Time left \(Duration.label(minutes: max(1, Int(model.remaining / 60))))")
             HStack(spacing: 12) {
-                Button("Add to Blocklist") { adding = true }.morph("add", ns)
-                Button("Extend Block Timer") { extending = true }.morph("extend", ns)
+                Button("Add to Blocklist") { model.push(.add) }.morph("add", ns)
+                Button("Extend Block Timer") { model.push(.extend) }.morph("extend", ns)
             }
             .secondaryButton().controlSize(.large)
             if !model.warnings.isEmpty { Text(model.warnings.joined(separator: " ")).font(.callout).foregroundStyle(.secondary) }
             Notes()
-            Footer(buttonTitle: "View Blocklist") { openWindow(id: "blocklist") }
+            Footer(buttonTitle: "View Blocklist") { model.push(.blocklist) }
         }
-        .sheet(isPresented: $adding) { AddSheet { model.add($0) } }
-        .sheet(isPresented: $extending) { ExtendSheet() }
+        .padding(margin)
     }
 }
 
-/// Inner shape follows the container's corner radius: concentric on macOS 26, window radius minus padding before.
-struct Outline: View {
-    var body: some View {
-        if #available(macOS 26, *) { ConcentricRectangle().stroke(.quaternary) } else { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
-    }
-}
-
-struct AddSheet: View {
-    @Environment(\.dismiss) private var dismiss
+struct AddView: View {
+    @Environment(AppModel.self) private var model
     @State private var text = ""
     let onAdd: ([String]) -> Void
 
     var body: some View {
         let report = EntryReport(text: text)
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Add to Blocklist").font(.headline)
+        SubScreen(title: "Add to Blocklist") {
             Text("One domain per line.").foregroundStyle(.secondary)
-            TextEditor(text: $text).font(.body.monospaced()).frame(height: 110)
-                .overlay { Outline() }
+            TextEditor(text: $text).font(.body.monospaced()).scrollContentBackground(.hidden)
+                .frame(height: 110).padding(8).panel()
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(report.rejected.prefix(3).enumerated()), id: \.offset) { _, r in
                     Label("\(r.text.prefix(40)): \(r.reason)", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
                 }
             }
             .frame(minHeight: 20, alignment: .topLeading)
+            Spacer(minLength: 0)
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).secondaryButton()
-                Button("Add") { onAdd(report.accepted); dismiss() }
-                    .keyboardShortcut(.defaultAction).primaryButton()
+                Button("Add") { onAdd(report.accepted); model.back() }
+                    .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
                     .disabled(report.accepted.isEmpty || !report.rejected.isEmpty)
             }
-            .controlSize(.large)
             .animation(.smooth, value: report.rejected.count)
         }
-        .padding(margin).frame(width: 420)
     }
 }
 
-struct ExtendSheet: View {
+struct ExtendView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State private var index = Double(Duration.index(ofMinutes: 30))
 
     private var minutes: Int { Duration.stops[Int(index)] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Extend Block Timer").font(.headline)
-            HStack(spacing: 8) {
-                ForEach([15, 30, 60, 120], id: \.self) { m in
-                    Button(Duration.label(minutes: m)) { index = Double(Duration.index(ofMinutes: m)) }.secondaryButton()
+        SubScreen(title: "Extend Block Timer") {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    ForEach([15, 30, 60, 120], id: \.self) { m in
+                        Button(Duration.label(minutes: m)) { index = Double(Duration.index(ofMinutes: m)) }.secondaryButton()
+                    }
                 }
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Add \(Duration.label(minutes: minutes))").font(.title3)
+                    Spacer()
+                    Text("new end \(fmt12((model.endsAt ?? Date()).addingTimeInterval(Double(minutes * 60))))").foregroundStyle(.secondary)
+                }
+                Slider(value: Binding(get: { index }, set: { index = $0.rounded() }),
+                       in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Extension")
             }
-            .controlSize(.regular)
-            HStack(alignment: .firstTextBaseline) {
-                Text("Add \(Duration.label(minutes: minutes))").font(.title3)
-                Spacer()
-                Text("new end \(fmt12((model.endsAt ?? Date()).addingTimeInterval(Double(minutes * 60))))").foregroundStyle(.secondary)
-            }
-            Slider(value: Binding(get: { index }, set: { index = $0.rounded() }),
-                   in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Extension")
+            .padding(16).panel()
+            Spacer(minLength: 0)
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).secondaryButton()
-                Button("Extend") { model.extend(seconds: minutes * 60); dismiss() }.keyboardShortcut(.defaultAction).primaryButton()
+                Button("Extend") { model.extend(seconds: minutes * 60); model.back() }
+                    .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
             }
-            .controlSize(.large)
         }
-        .padding(margin).frame(width: 460)
     }
 }
 
 struct BlocklistView: View {
     @Environment(AppModel.self) private var model
     @State private var selection = Set<String>()
-    @State private var adding = false
     @State private var importing = false
     @State private var importNote: String?
 
     var body: some View {
         @Bindable var model = model
         let locked = model.isRunning
-        VStack(spacing: 12) {
+        SubScreen(title: locked ? "Blocklist (read-only)" : "Blocklist") {
             Picker("List type", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
                 Text("Blocklist").tag(Mode.blocklist)
                 Text("Allowlist").tag(Mode.allowlist)
             }
             .pickerStyle(.segmented).labelsHidden().disabled(locked)
             if locked {
-                Text("The list is read-only while a block is running.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Text("The list is read-only while a block is running.").foregroundStyle(.secondary)
             } else if let n = importNote {
-                Text(n).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Text(n).foregroundStyle(.secondary)
             }
             List(model.entries, id: \.self, selection: $selection) { Text($0).monospaced() }
-                .frame(minHeight: 200)
+                .scrollContentBackground(.hidden)
                 .overlay { if model.entries.isEmpty { Text("No sites yet").foregroundStyle(.secondary) } }
+                .clipShape(RoundedRectangle(cornerRadius: GlassWindow.radius - margin + 16))
+                .panel()
+                .frame(maxHeight: .infinity)
             HStack(spacing: 8) {
-                Button { adding = true } label: { Image(systemName: "plus").frame(width: 20, height: 20) }.accessibilityLabel("Add")
+                Button { model.push(.add) } label: { Image(systemName: "plus").frame(width: 20, height: 20) }.accessibilityLabel("Add")
                 Button { model.remove(selection); selection = [] } label: { Image(systemName: "minus").frame(width: 20, height: 20) }
                     .accessibilityLabel("Remove").disabled(selection.isEmpty)
                 Spacer()
@@ -250,8 +304,6 @@ struct BlocklistView: View {
             }
             .secondaryButton().controlSize(.large).disabled(locked)
         }
-        .padding(margin).frame(minWidth: 380, minHeight: 380)
-        .sheet(isPresented: $adding) { AddSheet { model.add($0) } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             guard case .success(let url) = result else { return }
             let opened = url.startAccessingSecurityScopedResource(); defer { if opened { url.stopAccessingSecurityScopedResource() } }
@@ -263,14 +315,13 @@ struct BlocklistView: View {
     }
 }
 
-/// Reached only from the app menu, never from the main windows.
+/// Reached only from the app menu, never from the main screen.
 struct EmergencyView: View {
     @Environment(AppModel.self) private var model
     @State private var phrase = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Emergency Exit").font(.headline)
+        SubScreen(title: "Emergency Exit") {
             if !model.isRunning {
                 Text("No block is running.").foregroundStyle(.secondary)
             } else if let wait = model.emergencyReady {
@@ -280,14 +331,16 @@ struct EmergencyView: View {
                     Text("Type the sentence below exactly to end the block now.").foregroundStyle(.secondary)
                     Text(Constants.emergencyPhrase).textSelection(.enabled)
                     TextField("Sentence", text: $phrase).textFieldStyle(.roundedBorder)
-                    Button("End Block Now", role: .destructive) { Task { await model.send(.confirmEmergencyExit(phrase: phrase)) } }
-                        .tint(.red).primaryButton().controlSize(.large).disabled(phrase != Constants.emergencyPhrase)
+                    Button("End Block Now", role: .destructive) {
+                        Task { await model.send(.confirmEmergencyExit(phrase: phrase)); model.goHome() }
+                    }
+                    .tint(.red).primaryButton().controlSize(.large).disabled(phrase != Constants.emergencyPhrase)
                 }
             } else {
                 Text("Ending a block early starts a waiting period first. Nothing changes until you finish the steps.").foregroundStyle(.secondary)
                 Button("Request Emergency Exit") { Task { await model.send(.requestEmergencyExit) } }.secondaryButton().controlSize(.large)
             }
+            Spacer(minLength: 0)
         }
-        .padding(margin).frame(width: 420, alignment: .leading)
     }
 }

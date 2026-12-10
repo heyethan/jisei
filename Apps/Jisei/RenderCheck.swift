@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// JISEI_RENDER_DIR=<dir>: writes layout PNGs of each window in demo state from an offscreen NSHostingView, then exits
+/// JISEI_RENDER_DIR=<dir>: writes layout PNGs of each screen in demo state from an offscreen NSHostingView, then exits
 /// before any window opens. Offscreen drawing cannot show live Liquid Glass or materials, so these are layout checks only.
 @MainActor
 enum RenderCheck {
@@ -28,10 +28,14 @@ enum RenderCheck {
                 host.cacheDisplay(in: host.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(file)-\(name).png"))
             }
-            save(RootView().environment(idle), "main-idle", width: 620)
-            save(RootView().environment(busy), "timer-running", width: 620)
-            save(BlocklistView().environment(busy).frame(width: 420, height: 460), "blocklist", width: 420)
-            save(ExtendSheet().environment(busy), "extend-sheet", width: 460)
+            // each screen at its own window size; sizes mirror height(_:) in Views.swift
+            func screen(_ m: AppModel, _ stack: [Screen], _ file: String) {
+                m.setStack(stack)
+                save(RootView().environment(m), file, width: 400)
+            }
+            screen(idle, [], "home"); screen(busy, [], "running")
+            screen(idle, [.blocklist], "blocklist"); screen(busy, [.blocklist], "blocklist-running")
+            screen(idle, [.blocklist, .add], "add"); screen(busy, [.extend], "extend"); screen(busy, [.emergency], "emergency")
         }
     }
 }

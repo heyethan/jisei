@@ -31,6 +31,12 @@ final class DemoDaemon: @unchecked Sendable {
     }
 }
 
+/// The one window shows exactly one of these. `.home` is the main screen: idle or running, chosen from `isRunning`.
+enum Screen: Equatable { case home, running, blocklist, add, extend, emergency }
+
+/// How the next screen change animates (read by the leaving view too, so it is set a tick before the change).
+enum Motion { case fade, push, back }
+
 @MainActor @Observable
 final class AppModel {
     typealias Transport = @Sendable (Request) throws -> Response
@@ -54,6 +60,28 @@ final class AppModel {
     var daemonNote: String?
     var errorNote: String?
 
+    /// Pushed screens above home; empty means the main screen.
+    private(set) var stack: [Screen] = []
+    private(set) var motion = Motion.fade
+    private(set) var screenChanges = 0
+    var screen: Screen { stack.last ?? (isRunning ? .running : .home) }
+
+    func push(_ s: Screen) { change(.push) { self.stack.append(s) } }
+    func back() { change(.back) { _ = self.stack.popLast() } }
+    /// App-menu Emergency Exit: straight to that screen, back returns to the main one.
+    func showEmergency() { change(.push) { self.stack = [.emergency] } }
+    func goHome() { change(.back) { self.stack = [] } }
+
+    private func change(_ m: Motion, _ apply: @escaping () -> Void) {
+        motion = m
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(20))   // let views see the new motion before the screen changes
+            apply(); screenChanges += 1
+            try? await Task.sleep(for: .milliseconds(600))
+            motion = .fade   // later automatic home/running swaps fade in place
+        }
+    }
+
     var minutes: Int { Duration.stops[Int(stopIndex)] }
 
     init(demo: Bool, running: Bool = true, poll: Bool = true) {
@@ -74,6 +102,8 @@ final class AppModel {
         }
         if poll { Task { await self.pollForever() } }
     }
+
+    func setStack(_ s: [Screen]) { stack = s }
 
     /// Preview/render state, no transport.
     func setPreview(running: Bool, remaining: Double = 6130) {

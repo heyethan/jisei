@@ -17,13 +17,9 @@ struct JiseiApp: App {
             .windowStyle(.hiddenTitleBar)
             .commands {
                 CommandGroup(after: .appInfo) {
-                    Button("Emergency Exit…") { openWindow(id: "emergency") }.disabled(!model.isRunning)
+                    Button("Emergency Exit…") { model.showEmergency(); openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }.disabled(!model.isRunning)
                 }
             }
-        Window("Blocklist", id: "blocklist") { BlocklistView().environment(model) }
-            .defaultSize(width: 420, height: 460)
-        Window("Emergency Exit", id: "emergency") { EmergencyView().environment(model) }
-            .windowResizability(.contentSize)
         MenuBarExtra(isInserted: Binding(get: { model.isRunning }, set: { _ in })) {
             Button("Open Jisei") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         } label: {
