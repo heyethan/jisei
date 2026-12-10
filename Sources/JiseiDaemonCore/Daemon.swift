@@ -268,10 +268,13 @@ public final class Daemon {
                 guard let day = calendar.date(byAdding: .day, value: -back, to: now),
                       let begin = calendar.date(bySettingHour: h, minute: m, second: 0, of: day),
                       s.weekdays.contains(calendar.component(.weekday, from: begin)), begin <= now, fired[s.name] != begin else { continue }
-                let left = begin.addingTimeInterval(Double(s.durationSeconds)).timeIntervalSince(now)
-                guard left >= Double(Self.minDuration) else { continue }
+                // Just opened (first ticks): full length, so a 60 s schedule still fires; ends up to 10 s late (fail-strict).
+                // Joined mid-window (restart): remaining part only, skipped if under the 60 s minimum.
+                let late = now.timeIntervalSince(begin)
+                let dur = late < 10 ? s.durationSeconds : Int(Double(s.durationSeconds) - late)
+                guard dur >= Self.minDuration else { continue }
                 fired[s.name] = begin
-                let r = startBlock(s.entries, s.mode, s.options, Int(left))
+                let r = startBlock(s.entries, s.mode, s.options, dur)
                 log("schedule \(s.name): \(r.ok ? "started" : "could not start (\(r.error ?? "?"))")")
                 return
             }

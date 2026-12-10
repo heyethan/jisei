@@ -321,6 +321,17 @@ final class DaemonTests: XCTestCase {
         XCTAssertEqual(other.handle(.status).state, "none")
     }
 
+    /// Regression (live test 2026-12-10): a 60 s schedule never fired, because it had < 60 s left on any tick after it opened.
+    func testOneMinuteScheduleFires() {
+        clock = FakeClock(wall: friday(8, 59, 58).addingTimeInterval(0.5))   // real ticks land mid-second
+        let d = makeDaemon(calendar: utc)
+        XCTAssertTrue(d.handle(.addSchedule(sched(duration: 60))).ok)
+        run(d, seconds: 4)
+        XCTAssertEqual(d.handle(.status).state, "active")
+        run(d, seconds: 62)
+        XCTAssertEqual(d.handle(.status).state, "none")
+    }
+
     func testScheduleStartsMidWindowAfterRestartAndPersists() {
         clock = FakeClock(wall: friday(8, 0))
         XCTAssertTrue(makeDaemon(calendar: utc).handle(.addSchedule(sched(duration: 3600))).ok)
