@@ -25,9 +25,9 @@ public struct TimerKeeper {
         self.store = store
     }
 
-    public func start(duration: TimeInterval) throws {
+    public func start(duration: TimeInterval, meta: Data? = nil) throws {
         try store.save(BlockState(endWall: clock.wall + duration, remaining: duration,
-                                  lastSeenWall: clock.wall, lastMonotonic: clock.monotonic, bootID: clock.bootID))
+                                  lastSeenWall: clock.wall, lastMonotonic: clock.monotonic, bootID: clock.bootID, meta: meta))
     }
 
     public func status() throws -> BlockStatus {
@@ -44,7 +44,7 @@ public struct TimerKeeper {
             let left = max(0, remaining)
             let seen = max(s.lastSeenWall, clock.wall)
             try store.save(BlockState(endWall: seen + left, remaining: left, lastSeenWall: seen,
-                                      lastMonotonic: clock.monotonic, bootID: clock.bootID))
+                                      lastMonotonic: clock.monotonic, bootID: clock.bootID, meta: s.meta))
             return left > 0 ? .active(remaining: left) : .expired
         }
     }

@@ -15,6 +15,7 @@ public struct PlanOptions: Equatable {
 public struct BlockPlan: Equatable {
     public var pfRules: String      // anchor-ready text, "\n"-terminated lines
     public var hostsLines: [String] // sorted, without trailing newline
+    public init(pfRules: String, hostsLines: [String]) { self.pfRules = pfRules; self.hostsLines = hostsLines }
 }
 
 /// The only place pf and hosts text is produced. Inputs are parsed `BlockEntry` values and

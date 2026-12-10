@@ -6,13 +6,16 @@ public struct BlockState: Codable, Equatable {
     public var lastSeenWall: Date
     public var lastMonotonic: TimeInterval
     public var bootID: String
+    /// Opaque daemon payload (entries, mode, options) so a reboot can re-plan; TimerKeeper carries it through.
+    public var meta: Data?
 
-    public init(endWall: Date, remaining: TimeInterval, lastSeenWall: Date, lastMonotonic: TimeInterval, bootID: String) {
+    public init(endWall: Date, remaining: TimeInterval, lastSeenWall: Date, lastMonotonic: TimeInterval, bootID: String, meta: Data? = nil) {
         self.endWall = endWall
         self.remaining = remaining
         self.lastSeenWall = lastSeenWall
         self.lastMonotonic = lastMonotonic
         self.bootID = bootID
+        self.meta = meta
     }
 }
 

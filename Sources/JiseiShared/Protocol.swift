@@ -1,0 +1,105 @@
+import Foundation
+
+public enum Mode: String, Codable { case blocklist, allowlist }
+
+public struct Options: Codable, Equatable {
+    public var allowLocalNetworks: Bool
+    public var includeCommonSubdomains: Bool
+    /// Seconds the emergency exit must wait; fixed at block start. nil = daemon default (1 h).
+    public var emergencyDelaySeconds: Int?
+    public init(allowLocalNetworks: Bool = false, includeCommonSubdomains: Bool = false, emergencyDelaySeconds: Int? = nil) {
+        self.allowLocalNetworks = allowLocalNetworks
+        self.includeCommonSubdomains = includeCommonSubdomains
+        self.emergencyDelaySeconds = emergencyDelaySeconds
+    }
+    enum K: String, CodingKey { case allowLocalNetworks, includeCommonSubdomains, emergencyDelaySeconds }
+    public init(from d: Decoder) throws {
+        try rejectUnknownFields(d, allowed: Set(["allowLocalNetworks", "includeCommonSubdomains", "emergencyDelaySeconds"]))
+        let c = try d.container(keyedBy: K.self)
+        allowLocalNetworks = try c.decode(Bool.self, forKey: .allowLocalNetworks)
+        includeCommonSubdomains = try c.decode(Bool.self, forKey: .includeCommonSubdomains)
+        emergencyDelaySeconds = try c.decodeIfPresent(Int.self, forKey: .emergencyDelaySeconds)
+    }
+}
+
+/// There is deliberately no shorten / stop / remove request.
+public enum Request: Codable, Equatable {
+    case status
+    case startBlock(entries: [String], mode: Mode, options: Options, durationSeconds: Int)
+    case extendBlock(seconds: Int)
+    case addEntries([String])
+    case requestEmergencyExit
+    case confirmEmergencyExit(phrase: String)
+
+    enum K: String, CodingKey { case op, entries, mode, options, durationSeconds, seconds, phrase }
+
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        let op = try c.decode(String.self, forKey: .op)
+        func only(_ keys: String...) throws { try rejectUnknownFields(d, allowed: Set(keys + ["op"])) }
+        switch op {
+        case "status": try only(); self = .status
+        case "startBlock":
+            try only("entries", "mode", "options", "durationSeconds")
+            self = .startBlock(entries: try c.decode([String].self, forKey: .entries), mode: try c.decode(Mode.self, forKey: .mode),
+                               options: try c.decode(Options.self, forKey: .options), durationSeconds: try c.decode(Int.self, forKey: .durationSeconds))
+        case "extendBlock": try only("seconds"); self = .extendBlock(seconds: try c.decode(Int.self, forKey: .seconds))
+        case "addEntries": try only("entries"); self = .addEntries(try c.decode([String].self, forKey: .entries))
+        case "requestEmergencyExit": try only(); self = .requestEmergencyExit
+        case "confirmEmergencyExit": try only("phrase"); self = .confirmEmergencyExit(phrase: try c.decode(String.self, forKey: .phrase))
+        default: throw DecodingError.dataCorruptedError(forKey: .op, in: c, debugDescription: "unknown op")
+        }
+    }
+
+    public func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: K.self)
+        switch self {
+        case .status: try c.encode("status", forKey: .op)
+        case .startBlock(let entries, let mode, let options, let dur):
+            try c.encode("startBlock", forKey: .op); try c.encode(entries, forKey: .entries); try c.encode(mode, forKey: .mode)
+            try c.encode(options, forKey: .options); try c.encode(dur, forKey: .durationSeconds)
+        case .extendBlock(let s): try c.encode("extendBlock", forKey: .op); try c.encode(s, forKey: .seconds)
+        case .addEntries(let en): try c.encode("addEntries", forKey: .op); try c.encode(en, forKey: .entries)
+        case .requestEmergencyExit: try c.encode("requestEmergencyExit", forKey: .op)
+        case .confirmEmergencyExit(let p): try c.encode("confirmEmergencyExit", forKey: .op); try c.encode(p, forKey: .phrase)
+        }
+    }
+}
+
+public struct Response: Codable, Equatable {
+    public var ok: Bool
+    public var error: String?
+    /// "none" or "active"
+    public var state: String
+    public var remainingSeconds: Double?
+    public var mode: Mode?
+    public var entryCount: Int?
+    /// nil = no emergency exit requested; 0 = can be confirmed now.
+    public var emergencyReadyInSeconds: Double?
+
+    public init(ok: Bool, error: String? = nil, state: String = "none", remainingSeconds: Double? = nil,
+                mode: Mode? = nil, entryCount: Int? = nil, emergencyReadyInSeconds: Double? = nil) {
+        self.ok = ok; self.error = error; self.state = state; self.remainingSeconds = remainingSeconds
+        self.mode = mode; self.entryCount = entryCount; self.emergencyReadyInSeconds = emergencyReadyInSeconds
+    }
+    public static func fail(_ message: String) -> Response { Response(ok: false, error: message) }
+}
+
+public enum Constants {
+    /// Typed in full by the user to leave a block early, after the delay (#46).
+    public static let emergencyPhrase = "I am ending this block early and I accept that"
+}
+
+struct AnyKey: CodingKey {
+    var stringValue: String; var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+/// Codable ignores unknown keys by default; the daemon input contract (D5) does not.
+func rejectUnknownFields(_ d: Decoder, allowed: Set<String>) throws {
+    let c = try d.container(keyedBy: AnyKey.self)
+    if let bad = c.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
+        throw DecodingError.dataCorruptedError(forKey: bad, in: c, debugDescription: "unknown field")
+    }
+}
