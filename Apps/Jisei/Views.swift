@@ -3,13 +3,13 @@ import UniformTypeIdentifiers
 import JiseiClient
 import JiseiShared
 
-// Standard controls adopt Liquid Glass on macOS 26 by themselves; these two pick the glass button styles there.
+// Every glass button uses GlassButtonStyle (Motion.swift): tactile press, optional glassEffectID morph.
 extension View {
-    @ViewBuilder func primaryButton() -> some View {
-        if #available(macOS 26, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
+    func primaryButton(tint: Color = .accentColor, morph: (String, Namespace.ID)? = nil) -> some View {
+        buttonStyle(GlassButtonStyle(prominent: true, tint: tint, morph: morph))
     }
-    @ViewBuilder func secondaryButton() -> some View {
-        if #available(macOS 26, *) { buttonStyle(.glass) } else { buttonStyle(.bordered) }
+    func secondaryButton(circle: Bool = false, morph: (String, Namespace.ID)? = nil) -> some View {
+        buttonStyle(GlassButtonStyle(circle: circle, morph: morph))
     }
 }
 
@@ -21,13 +21,6 @@ struct GlassGroup<Content: View>: View {
     var body: some View {
         // spacing 0: neighbouring buttons (12 pt apart) must not fuse into one blob; only glassEffectID morphs blend.
         if #available(macOS 26, *) { GlassEffectContainer(spacing: 0) { content } } else { content }
-    }
-}
-
-extension View {
-    /// Lets the Start Block glass morph into the timer controls (macOS 26).
-    @ViewBuilder func morph(_ id: String, _ ns: Namespace.ID) -> some View {
-        if #available(macOS 26, *) { glassEffectID(id, in: ns) } else { self }
     }
 }
 
@@ -47,7 +40,7 @@ struct RootView: View {
     @Namespace private var ns
 
     private var transition: AnyTransition {
-        if reduceMotion { return .opacity }
+        if reduceMotion { return .opacity }   // plain fade, short
         switch model.motion {
         case .fade: return .opacity.combined(with: .scale(scale: 0.97))
         case .push: return .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))
@@ -73,7 +66,7 @@ struct RootView: View {
         }
         .frame(width: 400, height: height(screen))
         .fixedSize(horizontal: false, vertical: height(screen) == nil)
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth, value: screen)
+        .animation(reduceMotion ? M.short : (model.motion == .fade ? M.pill : M.soft), value: screen)
         // the block ended under an extend screen: nothing left to extend
         .onChange(of: model.isRunning) { if !model.isRunning && model.stack.last == .extend { model.goHome() } }
         // whole window is Liquid Glass (macOS 26) or a behind-window blur; title bar blends in via .hiddenTitleBar on the scene
@@ -121,8 +114,9 @@ struct SubScreen<Content: View>: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Button { model.back() } label: { Image(systemName: "chevron.left").frame(width: 14, height: 14) }
-                    .secondaryButton().buttonBorderShape(.circle).controlSize(.large)
+                    .secondaryButton(circle: true).controlSize(.large)
                     .keyboardShortcut(.cancelAction).accessibilityLabel("Back")
+                    .reveal(0.06, x: -12)
                 Text(title).font(.headline)
                 Spacer()
             }
@@ -141,7 +135,7 @@ struct Footer: View {
         HStack {
             Text(model.summary).foregroundStyle(.secondary).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            Button(buttonTitle, action: action).secondaryButton().controlSize(.large)
+            Button(buttonTitle, action: action).secondaryButton().controlSize(.large).reveal(0.18, x: 12)
         }
     }
 }
@@ -157,16 +151,21 @@ struct Notes: View {
 struct MainView: View {
     let ns: Namespace.ID
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hold: CGFloat = 0
+    @State private var f = 0.0          // slider fraction, follows the value on a slightly overshooting spring
+    @State private var intro = 0.0
+    private var target: Double { model.stopIndex / Double(Duration.stops.count - 1) }
 
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 32) {   // idle has less content than running in the same-size window: more air, not empty bands
-            Button { model.start() } label: { Text("Start Block").frame(minWidth: 120) }
-                .primaryButton().controlSize(.extraLarge).morph("primary", ns)
-                .disabled(model.entries.isEmpty)
+            HoldPill(ns: ns, progress: $hold).disabled(model.entries.isEmpty)
             VStack(spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(Duration.label(minutes: model.minutes)).font(.title3)
+                        .contentTransition(.numericText(value: Double(model.minutes)))
+                        .animation(reduceMotion ? nil : M.roll, value: model.minutes)
                     TimelineView(.everyMinute) { ctx in
                         Text("ends \(fmt12(ctx.date.addingTimeInterval(Double(model.minutes * 60))))").foregroundStyle(.secondary)
                     }
@@ -174,11 +173,21 @@ struct MainView: View {
                 // no `step:` (macOS draws a tick per step); snap to whole stops in the binding instead
                 Slider(value: Binding(get: { model.stopIndex }, set: { model.stopIndex = $0.rounded() }),
                        in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Block duration")
+                    .tint(Ramp.at(target).mid)
             }
             Notes()
             Footer(buttonTitle: "Edit Blocklist") { model.push(.blocklist) }
         }
         .padding(margin)
+        .background {
+            Wash(f: f, hold: Double(hold), intro: intro, breathing: !reduceMotion)
+                .clipShape(RoundedRectangle(cornerRadius: GlassWindow.radius))
+        }
+        .onAppear {
+            f = target
+            withAnimation(reduceMotion ? M.short : .easeOut(duration: 1.4).delay(0.3)) { intro = 1 }
+        }
+        .onChange(of: target) { withAnimation(reduceMotion ? M.short : M.dial) { f = target } }
     }
 }
 
@@ -195,10 +204,10 @@ struct TimerView: View {
                 .animation(reduceMotion ? nil : .snappy, value: Int(model.remaining.rounded(.up)))
                 .accessibilityLabel("Time left \(Duration.label(minutes: max(1, Int(model.remaining / 60))))")
             HStack(spacing: 12) {
-                Button("Add to Blocklist") { model.push(.add) }.morph("add", ns)
-                Button("Extend Block Timer") { model.push(.extend) }.morph("extend", ns)
+                Button("Add to Blocklist") { model.push(.add) }.secondaryButton(morph: ("primary", ns)).reveal(0.12, x: -12)
+                Button("Extend Block Timer") { model.push(.extend) }.secondaryButton(morph: ("extend", ns)).reveal(0.18, x: 12)
             }
-            .secondaryButton().controlSize(.large)
+            .controlSize(.large)
             if !model.warnings.isEmpty { Text(model.warnings.joined(separator: " ")).font(.callout).foregroundStyle(.secondary) }
             Notes()
             Footer(buttonTitle: "View Blocklist") { model.push(.blocklist) }
@@ -230,9 +239,9 @@ struct AddView: View {
                 Spacer()
                 Button("Add") { onAdd(report.accepted); model.back() }
                     .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
-                    .disabled(report.accepted.isEmpty || !report.rejected.isEmpty)
+                    .disabled(report.accepted.isEmpty || !report.rejected.isEmpty).reveal(0.18, x: 12)
             }
-            .animation(.smooth, value: report.rejected.count)
+            .animation(M.soft, value: report.rejected.count)
         }
     }
 }
@@ -264,7 +273,7 @@ struct ExtendView: View {
             HStack {
                 Spacer()
                 Button("Extend") { model.extend(seconds: minutes * 60); model.back() }
-                    .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large)
+                    .keyboardShortcut(.defaultAction).primaryButton().controlSize(.large).reveal(0.18, x: 12)
             }
         }
     }
@@ -298,13 +307,15 @@ struct BlocklistView: View {
                 .panel()
                 .frame(maxHeight: .infinity)
             HStack(spacing: 8) {
-                Button { model.push(.add) } label: { Image(systemName: "plus").frame(width: 20, height: 20) }.accessibilityLabel("Add")
-                Button { model.remove(selection); selection = [] } label: { Image(systemName: "minus").frame(width: 20, height: 20) }
+                Button { model.push(.add) } label: { Image(systemName: "plus").frame(width: 14, height: 14) }.accessibilityLabel("Add")
+                    .secondaryButton(circle: true).reveal(0.12, x: -12)
+                Button { model.remove(selection); selection = [] } label: { Image(systemName: "minus").frame(width: 14, height: 14) }
                     .accessibilityLabel("Remove").disabled(selection.isEmpty)
+                    .secondaryButton(circle: true).reveal(0.18, x: -12)
                 Spacer()
-                Button("Import…") { importing = true }
+                Button("Import…") { importing = true }.secondaryButton().reveal(0.18, x: 12)
             }
-            .secondaryButton().controlSize(.large).disabled(locked)
+            .controlSize(.large).disabled(locked)
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             guard case .success(let url) = result else { return }
@@ -336,11 +347,11 @@ struct EmergencyView: View {
                     Button("End Block Now", role: .destructive) {
                         Task { await model.send(.confirmEmergencyExit(phrase: phrase)); model.goHome() }
                     }
-                    .tint(.red).primaryButton().controlSize(.large).disabled(phrase != Constants.emergencyPhrase)
+                    .primaryButton(tint: .red).controlSize(.large).disabled(phrase != Constants.emergencyPhrase)
                 }
             } else {
                 Text("Ending a block early starts a waiting period first. Nothing changes until you finish the steps.").foregroundStyle(.secondary)
-                Button("Request Emergency Exit") { Task { await model.send(.requestEmergencyExit) } }.secondaryButton().controlSize(.large)
+                Button("Request Emergency Exit") { Task { await model.send(.requestEmergencyExit) } }.secondaryButton().controlSize(.large).reveal(0.18, x: 12)
             }
             Spacer(minLength: 0)
         }
