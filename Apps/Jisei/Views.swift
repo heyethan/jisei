@@ -42,8 +42,26 @@ struct RootView: View {
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
             .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth, value: model.isRunning)
             .padding(margin)
-            .frame(minWidth: 520, maxWidth: .infinity)
-            .fixedSize(horizontal: false, vertical: true)
+            // compact and a bit taller; same size idle and running so the window never jumps
+            .frame(width: 400, height: 320)
+            // whole window is frosted glass: a behind-window blur (what Finder's sidebar / Control Center use);
+            // title bar blends in via .hiddenTitleBar on the scene
+            .background(FrostedWindow().ignoresSafeArea())
+    }
+}
+
+/// Behind-window blur for the whole window; clears the window's own opaque fill so the desktop shows through.
+struct FrostedWindow: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {
+        DispatchQueue.main.async {
+            guard let w = v.window else { return }
+            w.isOpaque = false; w.backgroundColor = .clear; w.titlebarAppearsTransparent = true
+        }
     }
 }
 
@@ -53,7 +71,7 @@ struct Footer: View {
     let action: () -> Void
     var body: some View {
         HStack {
-            Text(model.summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            Text(model.summary).foregroundStyle(.secondary).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             Button(buttonTitle, action: action).secondaryButton().controlSize(.large)
         }
@@ -75,7 +93,7 @@ struct MainView: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(spacing: 24) {
+        VStack(spacing: 32) {   // idle has less content than running in the same-size window: more air, not empty bands
             Button { model.start() } label: { Text("Start Block").frame(minWidth: 120) }
                 .primaryButton().controlSize(.extraLarge).morph("primary", ns)
                 .disabled(model.entries.isEmpty)

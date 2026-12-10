@@ -14,6 +14,7 @@ struct JiseiApp: App {
     var body: some Scene {
         Window("Jisei", id: "main") { RootView().environment(model) }
             .windowResizability(.contentSize)
+            .windowStyle(.hiddenTitleBar)
             .commands {
                 CommandGroup(after: .appInfo) {
                     Button("Emergency Exit…") { openWindow(id: "emergency") }.disabled(!model.isRunning)
