@@ -34,6 +34,75 @@ extension Color {
     static let quiet = Color.primary.opacity(0.78)
 }
 
+extension Color {
+    /// Inline validation text and error outlines: red spectrum, never amber/blue.
+    static let problem = adaptive(light: 0xDC2626, dark: 0xF87171)
+}
+
+/// One place for haptics (trackpad only; a no-op elsewhere).
+func haptic(_ p: NSHapticFeedbackManager.FeedbackPattern) {
+    NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now)
+}
+
+/// Keyboard focus ring for custom controls: only with Full Keyboard Access, like system rings.
+var showsFocusRing: Bool { NSApplication.shared.isFullKeyboardAccessEnabled }
+
+private struct PendingKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// A glass button in this state swaps its label for a small spinner (set after a 300 ms wait, see AppModel.showSpinner).
+    var pending: Bool { get { self[PendingKey.self] } set { self[PendingKey.self] = newValue } }
+}
+extension View { func pending(_ on: Bool) -> some View { environment(\.pending, on) } }
+
+/// Error feedback: three small horizontal shakes on a spring, or (Reduce Motion) a brief red outline. Bump `trigger` to fire.
+struct ErrorFeedback: ViewModifier {
+    let trigger: Int
+    var shape: AnyShape = AnyShape(Capsule())
+    @Environment(\.accessibilityReduceMotion) private var rm
+    @State private var shakes: CGFloat = 0
+    @State private var outline = 0.0
+    func body(content: Content) -> some View {
+        content
+            .modifier(ShakeEffect(t: shakes))
+            .overlay { shape.stroke(Color.problem, lineWidth: 1.5).opacity(outline).allowsHitTesting(false) }
+            .onChange(of: trigger) {
+                haptic(.generic)
+                if rm {
+                    outline = 1
+                    withAnimation(.easeOut(duration: 0.6)) { outline = 0 }
+                } else {
+                    withAnimation(.interpolatingSpring(stiffness: 500, damping: 14)) { shakes += 1 }
+                }
+            }
+    }
+}
+struct ShakeEffect: GeometryEffect {
+    var t: CGFloat
+    var animatableData: CGFloat { get { t } set { t = newValue } }
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 5 * sin(t * .pi * 6), y: 0))   // 3 swings per unit
+    }
+}
+extension View {
+    func errorFeedback(_ trigger: Int, shape: AnyShape = AnyShape(Capsule())) -> some View { modifier(ErrorFeedback(trigger: trigger, shape: shape)) }
+}
+
+/// Text field chrome: glass capsule that brightens on hover and shows an outline while focused (keyboard or click).
+struct FieldChrome: ViewModifier {
+    var focused: Bool
+    @Environment(\.isEnabled) private var enabled
+    @State private var hover = false
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 14).padding(.vertical, 8).glass(nil)
+            .overlay(Capsule().fill(Color.primary.opacity(hover && enabled ? 0.07 : 0)).allowsHitTesting(false))
+            .overlay(Capsule().strokeBorder(Color.graphite, lineWidth: 1.5).opacity(focused ? 1 : 0).allowsHitTesting(false))
+            .animation(M.snappy, value: hover).animation(M.snappy, value: focused)
+            .onHover { hover = $0 }
+    }
+}
+extension View { func fieldChrome(focused: Bool) -> some View { modifier(FieldChrome(focused: focused)) } }
+
 /// Label swap: opacity + blur 6 -> 0 (used with .id(text) in a ZStack, so old and new cross-fade in place).
 struct BlurFade: ViewModifier {
     let on: Bool
@@ -68,7 +137,7 @@ extension View {
 // MARK: Glass button with tactile press
 
 struct GlassButtonStyle: ButtonStyle {
-    var prominent = false, circle = false
+    var prominent = false, circle = false, compact = false   // compact: 28 pt circle for title-bar buttons
     var tint: Color = .ink
     var onTint: Color = .inkText
     var morph: (String, Namespace.ID)?
@@ -79,18 +148,64 @@ struct GlassButtonStyle: ButtonStyle {
         let s: GlassButtonStyle
         @Environment(\.controlSize) private var size
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.isFocused) private var focused
+        @Environment(\.pending) private var pending
         @Environment(\.accessibilityReduceMotion) private var rm
+        @State private var hover = false
         var body: some View {
             let big = size == .large || size == .extraLarge
             let pressed = configuration.isPressed
+            let shape = s.circle ? AnyShape(Circle()) : AnyShape(Capsule())
+            let hx: CGFloat = s.circle ? (s.compact ? 7 : 10) : (big ? 16 : 12)
+            let vy: CGFloat = s.circle ? (s.compact ? 7 : 10) : (big ? 8 : 5)
+            let washOn = hover && enabled && !pressed
+            let wash: Color = (s.prominent ? s.onTint : Color.primary).opacity(washOn ? 0.09 : 0)
+            let ring = focused && enabled && showsFocusRing
             configuration.label
+                .opacity(pending ? 0 : 1)
+                .overlay { if pending { ProgressView().controlSize(.small) } }
                 .foregroundStyle(s.prominent ? s.onTint : Color.primary)
-                .padding(.horizontal, s.circle ? 10 : (big ? 16 : 12)).padding(.vertical, s.circle ? 10 : (big ? 8 : 5))
+                .padding(.horizontal, hx).padding(.vertical, vy)
                 .glass(s.prominent ? s.tint : nil, circle: s.circle, morph: s.morph)
-                .contentShape(s.circle ? AnyShape(Circle()) : AnyShape(Capsule()))
+                // hover: a faint wash (white on the dark prominent glass in light mode would vanish, so use the label colour)
+                .overlay(shape.fill(wash).allowsHitTesting(false))
+                // own focus ring, keyboard navigation only (the system one ignores the glass shape)
+                .overlay(shape.stroke(Color.graphite, lineWidth: 2).padding(-3).opacity(ring ? 1 : 0).allowsHitTesting(false))
+                .contentShape(shape)
+                .onHover { hover = $0 }
+                .animation(rm ? nil : M.snappy, value: hover)
                 .scaleEffect(pressed && !rm ? 0.92 : 1)
                 .animation(rm ? nil : (pressed ? M.press : M.release), value: pressed)
                 .opacity(enabled ? 1 : 0.45)
+        }
+    }
+}
+
+/// Bare icon button (row ×): quiet by default, tints red-spectrum on hover, presses like the glass buttons.
+struct QuietButtonStyle: ButtonStyle {
+    var visible = true
+    func makeBody(configuration: Configuration) -> some View { Inner(configuration: configuration, visible: visible) }
+    struct Inner: View {
+        let configuration: Configuration
+        let visible: Bool
+        @Environment(\.isFocused) private var focused
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var rm
+        @State private var hover = false
+        var body: some View {
+            let pressed = configuration.isPressed
+            let ring = focused && enabled && showsFocusRing
+            configuration.label
+                .foregroundStyle(hover || pressed ? Color.problem : Color.secondary)
+                .background(Circle().fill(Color.problem.opacity(hover || pressed ? 0.12 : 0)))
+                .overlay(Circle().strokeBorder(Color.graphite, lineWidth: 2).padding(-2).opacity(ring ? 1 : 0))
+                .contentShape(Circle())
+                .onHover { hover = $0 }
+                .scaleEffect(pressed && !rm ? 0.92 : 1)
+                .animation(rm ? nil : (pressed ? M.press : M.release), value: pressed)
+                .animation(M.snappy, value: hover)
+                .opacity(visible || ring ? (enabled ? 1 : 0.45) : 0)
+                .animation(M.snappy, value: visible)
         }
     }
 }
@@ -171,6 +286,8 @@ struct HoldPill: View {
     @State private var pulse = 0
     @State private var task: Task<Void, Never>?
     @State private var tracker = JellyTracker()
+    @State private var hover = false
+    @State private var failed = 0
     @FocusState private var focused: Bool
 
     private var text: String { completed ? "✓ Blocking" : Self.messages[holding ? stage : 0] }
@@ -198,7 +315,11 @@ struct HoldPill: View {
         // shown only for keyboard navigation, like system focus rings (not on every launch)
         .overlay(Capsule().strokeBorder(Color.graphite, lineWidth: 2).padding(-4)
             .opacity(focused && NSApplication.shared.isFullKeyboardAccessEnabled ? 1 : 0))
+        .overlay(Capsule().fill(Color.inkText.opacity(hover && enabled && !holding && !completed ? 0.1 : 0)).allowsHitTesting(false))
+        .animation(M.snappy, value: hover)
+        .onHover { hover = $0 }
         .modifier(Jelly(width: formed ? fitWidth(text) : 16, height: formed ? 52 : 16, tracker: tracker, enabled: !rm))
+        .errorFeedback(failed)
         // completion halo: thin ring scaling 1.0 -> 1.15 while fading out
         .overlay {
             Capsule().strokeBorder(Color.ink.opacity(0.6), lineWidth: 1.5)
@@ -230,7 +351,7 @@ struct HoldPill: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Start block").accessibilityHint("Press and hold to start")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { breathe += 1; model.start() }   // assistive tech cannot hold
+        .accessibilityAction { breathe += 1; Task { _ = await model.start() } }   // assistive tech cannot hold
         .onAppear {
             if rm { formed = true; withAnimation(M.short) { labelShown = true }; return }
             withAnimation(M.drop) { formed = true }
@@ -240,10 +361,6 @@ struct HoldPill: View {
                 holding = true; stage = min(Self.messages.count - 1, Int(h * Double(Self.messages.count))); progress = h
             }
         }
-    }
-
-    private func haptic(_ p: NSHapticFeedbackManager.FeedbackPattern) {
-        NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now)
     }
 
     private func begin() {
@@ -265,7 +382,10 @@ struct HoldPill: View {
         withAnimation(rm ? M.short : M.pill) { completed = true; holding = false }
         pulse += 1; haptic(.generic); breathe += 1
         try? await Task.sleep(for: .seconds(0.3))
-        model.start()
+        if await !model.start() {   // daemon refused or silent: the note says why; the pill springs back and shakes
+            withAnimation(rm ? M.short : M.pill) { completed = false }
+            failed += 1
+        }
         try? await Task.sleep(for: .seconds(0.5))
         withAnimation(M.snappy) { progress = 0 }
         stage = 0

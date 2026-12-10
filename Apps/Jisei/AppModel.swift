@@ -56,9 +56,16 @@ final class AppModel {
     var endsAt: Date?
     var warnings: [String] = []
     var emergencyReady: Double?
+    /// Length of the running block in seconds. The daemon only reports what is left, so this is the duration chosen at start
+    /// (+ any extension); a block already running when the app opens uses the first remaining value it sees.
+    private(set) var blockTotal: Double = 0
     /// Shown inline when the helper is not installed or not answering.
     var daemonNote: String?
     var errorNote: String?
+    /// A change request (start, extend, add, emergency) is in flight; `showSpinner` follows 300 ms later so quick calls never flash one.
+    private(set) var pending = false
+    private(set) var showSpinner = false
+    private var inflight = 0
 
     /// Pushed screens above home; empty means the main screen.
     private(set) var stack: [Screen] = []
@@ -133,6 +140,9 @@ final class AppModel {
     @discardableResult
     func send(_ req: Request) async -> Response? {
         let t = transport
+        let tracked = req != .status
+        if tracked { beginPending() }
+        defer { if tracked { endPending() } }
         let result = await Task.detached { Result { try t(req) } }.value
         guard case .success(let r) = result else {
             daemonNote = "Jisei's helper is not answering. In Terminal, run: sudo jisei install"
@@ -145,34 +155,62 @@ final class AppModel {
         isRunning = active
         remaining = active ? (r.remainingSeconds ?? 0) : 0
         endsAt = active ? Date().addingTimeInterval(remaining) : nil
+        if !active { blockTotal = 0 } else if blockTotal == 0 { blockTotal = remaining }
         warnings = r.warnings
         emergencyReady = r.emergencyReadyInSeconds
         return r
     }
 
-    func start() { Task { await send(.startBlock(entries: entries, mode: mode, options: options, durationSeconds: minutes * 60)) } }
-    func extend(seconds: Int) { Task { await send(.extendBlock(seconds: seconds)) } }
+    private func beginPending() {
+        inflight += 1; pending = true
+        Task { try? await Task.sleep(for: .milliseconds(300)); if pending { showSpinner = true } }
+    }
+    private func endPending() {
+        inflight -= 1
+        if inflight == 0 { pending = false; showSpinner = false }
+    }
+
+    /// True when the daemon answered ok.
+    func start() async -> Bool {
+        let ok = await send(.startBlock(entries: entries, mode: mode, options: options, durationSeconds: minutes * 60))?.ok == true
+        if ok && isRunning { blockTotal = Double(minutes * 60) }
+        return ok
+    }
+    func extend(seconds: Int) async -> Bool {
+        let ok = await send(.extendBlock(seconds: seconds))?.ok == true
+        if ok && isRunning { blockTotal += Double(seconds) }
+        return ok
+    }
+
+    /// Seconds an emergency exit must wait: set at block start, else the strictness default (locked 1 h, gentle 2 min).
+    var emergencyDelay: Int { options.emergencyDelaySeconds ?? (options.strictness == .gentle ? 120 : 3600) }
 
     /// While a block runs the daemon also learns the new entries; the saved list always does.
     func add(_ new: [String]) {
+        let fresh = insert(new)
+        if isRunning && !fresh.isEmpty { Task { await send(.addEntries(fresh)) } }
+    }
+    /// Saves, then (while running) waits for the daemon; false only when the daemon refused or did not answer.
+    func addNow(_ new: [String]) async -> Bool {
+        let fresh = insert(new)
+        return isRunning && !fresh.isEmpty ? await send(.addEntries(fresh))?.ok == true : true
+    }
+    private func insert(_ new: [String]) -> [String] {
         let fresh = new.filter { !entries.contains($0) }
-        guard !fresh.isEmpty else { return }
+        guard !fresh.isEmpty else { return [] }
         entries += fresh; save()
-        if isRunning { Task { await send(.addEntries(fresh)) } }
+        return fresh
     }
     func remove(_ gone: Set<String>) { entries.removeAll { gone.contains($0) }; save() }
     func setMode(_ m: Mode) { mode = m; save() }
     private func save() { try? store?.save(listName, Profile(entries: entries, mode: mode, options: options)) }
 
-    /// "Blocking a, b and 10 others"
+    /// Count first: "12 sites · news.example, video.example…"
     var summary: String {
         let n = entries.count
-        if mode == .allowlist { return "Blocking the entire Internet except \(n) site\(n == 1 ? "" : "s")" }
-        switch n {
-        case 0: return "The blocklist is empty"
-        case 1, 2: return "Blocking " + entries.joined(separator: " and ")
-        case 3: return "Blocking \(entries[0]), \(entries[1]) and \(entries[2])"
-        default: return "Blocking \(entries[0]), \(entries[1]) and \(n - 2) others"
-        }
+        let count = "\(n) site\(n == 1 ? "" : "s")"
+        if mode == .allowlist { return "Allowing \(count) · everything else blocked" }
+        if n == 0 { return "The blocklist is empty" }
+        return "\(count) · " + entries.prefix(2).joined(separator: ", ") + (n > 2 ? "…" : "")
     }
 }
