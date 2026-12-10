@@ -5,8 +5,8 @@ import JiseiShared
 
 // Every glass button uses GlassButtonStyle (Motion.swift): tactile press, optional glassEffectID morph.
 extension View {
-    func primaryButton(tint: Color = .accentColor, morph: (String, Namespace.ID)? = nil) -> some View {
-        buttonStyle(GlassButtonStyle(prominent: true, tint: tint, morph: morph))
+    func primaryButton(tint: Color = .ink, onTint: Color = .inkText, morph: (String, Namespace.ID)? = nil) -> some View {
+        buttonStyle(GlassButtonStyle(prominent: true, tint: tint, onTint: onTint, morph: morph))
     }
     func secondaryButton(circle: Bool = false, morph: (String, Namespace.ID)? = nil) -> some View {
         buttonStyle(GlassButtonStyle(circle: circle, morph: morph))
@@ -71,6 +71,7 @@ struct RootView: View {
         .onChange(of: model.isRunning) { if !model.isRunning && model.stack.last == .extend { model.goHome() } }
         // whole window is Liquid Glass (macOS 26) or a behind-window blur; title bar blends in via .hiddenTitleBar on the scene
         .background(GlassWindow().ignoresSafeArea())
+        .tint(Color.graphite)
     }
 }
 
@@ -133,7 +134,7 @@ struct Footer: View {
     let action: () -> Void
     var body: some View {
         HStack {
-            Text(model.summary).foregroundStyle(.secondary).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
+            Text(model.summary).foregroundStyle(Color.quiet).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             Button(buttonTitle, action: action).secondaryButton().controlSize(.large).reveal(0.18, x: 12)
         }
@@ -143,8 +144,8 @@ struct Footer: View {
 struct Notes: View {
     @Environment(AppModel.self) private var model
     var body: some View {
-        if let n = model.daemonNote { Text(n).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
-        else if let e = model.errorNote { Text(e).font(.callout).foregroundStyle(.secondary) }
+        if let n = model.daemonNote { Text(n).font(.callout).foregroundStyle(Color.quiet).textSelection(.enabled) }
+        else if let e = model.errorNote { Text(e).font(.callout).foregroundStyle(Color.quiet) }
     }
 }
 
@@ -167,7 +168,7 @@ struct MainView: View {
                         .contentTransition(.numericText(value: Double(model.minutes)))
                         .animation(reduceMotion ? nil : M.roll, value: model.minutes)
                     TimelineView(.everyMinute) { ctx in
-                        Text("ends \(endsText(ctx.date.addingTimeInterval(Double(model.minutes * 60))))").foregroundStyle(.secondary)
+                        Text("ends \(endsText(ctx.date.addingTimeInterval(Double(model.minutes * 60))))").foregroundStyle(Color.quiet)
                     }
                 }
                 // no `step:` (macOS draws a tick per step); snap to whole stops in the binding instead
@@ -182,7 +183,7 @@ struct MainView: View {
         .background {
             // fill the whole window (incl. margins + title-bar area); as a padded-content background it stopped
             // at the content edge and showed a hard top line
-            Wash(f: f, hold: Double(hold), intro: intro, breathing: !reduceMotion)
+            Wash(f: f, intro: intro, breathing: !reduceMotion)
                 .padding(-margin).ignoresSafeArea()
         }
         .onAppear {
@@ -349,7 +350,7 @@ struct EmergencyView: View {
                     Button("End Block Now", role: .destructive) {
                         Task { await model.send(.confirmEmergencyExit(phrase: phrase)); model.goHome() }
                     }
-                    .primaryButton(tint: .red).controlSize(.large).disabled(phrase != Constants.emergencyPhrase)
+                    .primaryButton(tint: .red, onTint: .white).controlSize(.large).disabled(phrase != Constants.emergencyPhrase)
                 }
             } else {
                 Text("Ending a block early starts a waiting period first. Nothing changes until you finish the steps.").foregroundStyle(.secondary)

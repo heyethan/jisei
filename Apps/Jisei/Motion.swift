@@ -18,8 +18,29 @@ enum M {
 
 extension Color {
     init(hex: UInt32) { self.init(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255) }
-    /// Violet at the end of both the hold-to-start fill and the duration ramp. Red stays reserved for Emergency Exit.
-    static let hold = Color(red: 0.49, green: 0.30, blue: 0.95)
+    /// Light/dark pair resolved by the effective appearance (so it also follows a window-level appearance override).
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { a in
+            let h = a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(red: CGFloat(h >> 16 & 255) / 255, green: CGFloat(h >> 8 & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: 1)
+        })
+    }
+    /// Monochrome base: the pill / prominent buttons are black in light mode and near-white in dark mode; `inkText` sits on them.
+    static let ink = adaptive(light: 0x111111, dark: 0xF2F2F2)
+    static let inkText = adaptive(light: 0xFFFFFF, dark: 0x111111)
+    /// App-wide tint (slider, segmented selection, focus ring): neutral graphite, never the system blue.
+    static let graphite = adaptive(light: 0x3A3A3C, dark: 0xD1D1D6)
+    /// Body text on the red wash: primary at 0.78 keeps >= 4.5:1 where .secondary would not (computed, not rendered).
+    static let quiet = Color.primary.opacity(0.78)
+}
+
+/// Label swap: opacity + blur 6 -> 0 (used with .id(text) in a ZStack, so old and new cross-fade in place).
+struct BlurFade: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View { content.opacity(on ? 0 : 1).blur(radius: on ? 6 : 0) }
+}
+extension AnyTransition {
+    static var blurFade: AnyTransition { .modifier(active: BlurFade(on: true), identity: BlurFade(on: false)) }
 }
 
 // MARK: Reveal (controls show: opacity/blur on the ease curve, scale/offset on SOFT; stagger via delay)
@@ -48,7 +69,8 @@ extension View {
 
 struct GlassButtonStyle: ButtonStyle {
     var prominent = false, circle = false
-    var tint: Color = .accentColor
+    var tint: Color = .ink
+    var onTint: Color = .inkText
     var morph: (String, Namespace.ID)?
     func makeBody(configuration: Configuration) -> some View { GlassBody(configuration: configuration, s: self) }
 
@@ -62,7 +84,7 @@ struct GlassButtonStyle: ButtonStyle {
             let big = size == .large || size == .extraLarge
             let pressed = configuration.isPressed
             configuration.label
-                .foregroundStyle(s.prominent ? Color.white : Color.primary)
+                .foregroundStyle(s.prominent ? s.onTint : Color.primary)
                 .padding(.horizontal, s.circle ? 10 : (big ? 16 : 12)).padding(.vertical, s.circle ? 10 : (big ? 8 : 5))
                 .glass(s.prominent ? s.tint : nil, circle: s.circle, morph: s.morph)
                 .contentShape(s.circle ? AnyShape(Circle()) : AnyShape(Capsule()))
@@ -116,24 +138,24 @@ struct Jelly: ViewModifier, Animatable {
 struct HoldSurface<Label: View>: View, Animatable {
     var progress: CGFloat
     let ns: Namespace.ID
-    @ViewBuilder var label: Label
+    @ViewBuilder var label: (Color) -> Label
+    @Environment(\.accessibilityReduceMotion) private var rm
     var animatableData: CGFloat { get { progress } set { progress = newValue } }
     var body: some View {
-        let tint = Color.blue.mix(with: .hold, by: progress)
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Color.clear
-                Rectangle().fill(Color.hold.opacity(0.55)).frame(width: g.size.width * progress)   // left-to-right sweep
-            }
-        }
-        .clipShape(Capsule())
-        // the label lives INSIDE the glass: as a sibling the tinted glass washed it out (blue on blue)
-        .overlay { label }
-        .glass(tint, morph: ("primary", ns))
+        HoldFill(progress: progress, flows: !rm)
+        // the label lives INSIDE the glass; ink-coloured on the base, white where the fill has passed (the base is near-white in dark mode)
+        .overlay { label(.inkText) }
+        .overlay { GeometryReader { g in label(.white).frame(width: g.size.width, height: g.size.height).mask(alignment: .leading) { Rectangle().frame(width: g.size.width * progress) } } }
+        .glass(Color.ink, morph: ("primary", ns))
     }
 }
 
+struct HaloValues { var scale = 1.0, opacity = 0.0 }
+
 struct HoldPill: View {
+    static let messages = ["Hold to Start", "Keep holding…", "Locking in…", "No going back."]
+    static let holdSeconds = 2.0
+
     let ns: Namespace.ID
     @Binding var progress: CGFloat
     @Environment(AppModel.self) private var model
@@ -141,27 +163,51 @@ struct HoldPill: View {
     @Environment(\.isEnabled) private var enabled
     @State private var holding = false
     @State private var completed = false
+    @State private var stage = 0          // index into messages while holding
     @State private var dragCancelled = false
     @State private var formed = false
     @State private var labelShown = false
     @State private var breathe = 0
+    @State private var pulse = 0
     @State private var task: Task<Void, Never>?
     @State private var tracker = JellyTracker()
     @FocusState private var focused: Bool
 
+    private var text: String { completed ? "✓ Blocking" : Self.messages[holding ? stage : 0] }
+
+    /// Width springs to fit the current label (centred): text width + 32 pt each side.
+    private func fitWidth(_ s: String) -> CGFloat {
+        let f = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .title3).pointSize, weight: .semibold)
+        return ceil((s as NSString).size(withAttributes: [.font: f]).width) + 64
+    }
+
+    private func labelView(_ c: Color) -> some View {
+        ZStack {
+            Text(text).id(text).font(.title3.weight(.semibold)).foregroundStyle(c).shadow(color: c == .white ? .black.opacity(0.35) : .clear, radius: 2).lineLimit(1).fixedSize()
+                .transition(rm ? .opacity : .blurFade)
+        }
+        .animation(rm ? M.short : .easeOut(duration: 0.25), value: text)
+        .opacity(labelShown ? 1 : 0).animation(rm ? M.short : M.ease(0.22), value: labelShown)
+        .scaleEffect(labelShown || rm ? 1 : 0.4).animation(M.soft, value: labelShown)
+    }
+
     var body: some View {
         let amp: Double = rm ? 0 : 1
-        HoldSurface(progress: progress, ns: ns) {
-            Text(holding ? "Keep holding…" : "Hold to Start").font(.title3.weight(.semibold)).foregroundStyle(.white)
-                .contentTransition(.opacity).animation(M.short, value: holding)
-                .opacity(labelShown ? 1 : 0).animation(rm ? M.short : M.ease(0.22), value: labelShown)
-                .scaleEffect(labelShown || rm ? 1 : 0.4).animation(M.soft, value: labelShown)
-        }
+        HoldSurface(progress: progress, ns: ns) { labelView($0) }
         // own focus ring: the system one is laid out at the pill's 16 pt pre-formed size and never follows it
         // shown only for keyboard navigation, like system focus rings (not on every launch)
-        .overlay(Capsule().strokeBorder(Color.accentColor, lineWidth: 2).padding(-4)
+        .overlay(Capsule().strokeBorder(Color.graphite, lineWidth: 2).padding(-4)
             .opacity(focused && NSApplication.shared.isFullKeyboardAccessEnabled ? 1 : 0))
-        .modifier(Jelly(width: formed ? 200 : 16, height: formed ? 52 : 16, tracker: tracker, enabled: !rm))
+        .modifier(Jelly(width: formed ? fitWidth(text) : 16, height: formed ? 52 : 16, tracker: tracker, enabled: !rm))
+        // completion halo: thin ring scaling 1.0 -> 1.15 while fading out
+        .overlay {
+            Capsule().strokeBorder(Color.ink.opacity(0.6), lineWidth: 1.5)
+                .keyframeAnimator(initialValue: HaloValues(), trigger: pulse) { c, v in c.scaleEffect(v.scale).opacity(v.opacity * amp) } keyframes: { _ in
+                    KeyframeTrack(\.scale) { CubicKeyframe(1.15, duration: 0.5) }
+                    KeyframeTrack(\.opacity) { LinearKeyframe(1, duration: 0.05); CubicKeyframe(0, duration: 0.45) }
+                }
+                .allowsHitTesting(false)
+        }
         .keyframeAnimator(initialValue: 0.0, trigger: breathe) { c, y in c.offset(y: y * amp) } keyframes: { _ in
             KeyframeTrack { CubicKeyframe(2.5, duration: 0.2); CubicKeyframe(0, duration: 0.25) }   // breathe
         }
@@ -199,46 +245,51 @@ struct HoldPill: View {
     private func begin() {
         guard enabled, !holding, !completed else { return }
         holding = true
-        withAnimation(.linear(duration: 1.5)) { progress = 1 }
+        withAnimation(.linear(duration: Self.holdSeconds)) { progress = 1 }
+        // one message swap (+ tick) per quarter of the hold: 0.5 s, 1.0 s, 1.5 s; the fourth tick is completion at 2.0 s
+        let step = Self.holdSeconds / Double(Self.messages.count)
         task = Task {
-            for i in 1...5 {
-                try? await Task.sleep(for: .seconds(0.3))
+            for i in 1...Self.messages.count {
+                try? await Task.sleep(for: .seconds(step))
                 guard !Task.isCancelled else { return }
-                if i < 5 { haptic(.levelChange) } else { await finish() }
+                if i < Self.messages.count { withAnimation(rm ? M.short : M.pill) { stage = i }; haptic(.levelChange) } else { await finish() }
             }
         }
     }
 
     private func finish() async {
-        completed = true; holding = false
-        haptic(.generic); breathe += 1
+        withAnimation(rm ? M.short : M.pill) { completed = true; holding = false }
+        pulse += 1; haptic(.generic); breathe += 1
         try? await Task.sleep(for: .seconds(0.3))
         model.start()
         try? await Task.sleep(for: .seconds(0.5))
         withAnimation(M.snappy) { progress = 0 }
+        stage = 0
     }
 
     private func end() {
-        if completed { completed = false; return }
+        if completed { withAnimation(rm ? M.short : M.pill) { completed = false }; return }
         cancel()
     }
 
     private func cancel() {
         guard holding else { return }
-        task?.cancel(); holding = false
-        withAnimation(M.snappy) { progress = 0 }
+        task?.cancel()
+        withAnimation(M.snappy) { progress = 0 }                                    // fill springs back
+        withAnimation(rm ? M.short : M.pill) { holding = false; stage = 0 }        // label + width spring back
     }
 }
 
 // MARK: Thermal-dial wash behind the home content
 
 enum Ramp {
-    // (position, deep, light); mid is their average. Calm commitment ramp ending on the hold violet.
+    // (position, deep, light); mid is their average. Positions are slider-index fractions (65 stops): 1 h = 0.19, 4 h = 0.375.
+    // Soft rose (short) -> red (1 h) -> crimson (4 h) -> oxblood (24 h).
     private static let stops: [(f: Double, deep: Color, light: Color)] = [
-        (0, Color(hex: 0x0E7490), Color(hex: 0x22D3EE)),
-        (0.35, Color(hex: 0x1D4ED8), Color(hex: 0x3B82F6)),
-        (0.7, Color(hex: 0x4338CA), Color(hex: 0x6366F1)),
-        (1, Color(hex: 0x6D28D9), Color(hex: 0x8B5CF6)),
+        (0, Color(hex: 0xE11D48), Color(hex: 0xFDA4AF)),
+        (0.19, Color(hex: 0xDC2626), Color(hex: 0xF87171)),
+        (0.375, Color(hex: 0x9F1239), Color(hex: 0xE11D48)),
+        (1, Color(hex: 0x450A0A), Color(hex: 0x7F1D1D)),
     ]
     static func at(_ f: Double) -> (deep: Color, mid: Color, light: Color) {
         let f = min(max(f, 0), 1)
@@ -252,25 +303,22 @@ enum Ramp {
 
 struct Wash: View, Animatable {
     var f: Double      // slider fraction, springs with overshoot
-    var hold: Double   // hold-to-start progress: colour blends toward the hold violet
     var intro: Double  // 0...1 fade-in
     var breathing: Bool
-    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
-        get { .init(f, .init(hold, intro)) }
-        set { f = newValue.first; hold = newValue.second.first; intro = newValue.second.second }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { .init(f, intro) }
+        set { f = newValue.first; intro = newValue.second }
     }
     var body: some View {
         let c = Ramp.at(f)
-        let k = hold * 0.8
-        let deep = c.deep.mix(with: .hold, by: k), mid = c.mid.mix(with: .hold, by: k), light = c.light.mix(with: .hold, by: k)
         TimelineView(.animation(paused: !breathing)) { ctx in
             let b = breathing ? 1 + sin(ctx.date.timeIntervalSinceReferenceDate * 0.5) * 0.015 : 1
-            LinearGradient(colors: [deep, mid, light, .clear], startPoint: .bottom, endPoint: .top)
+            LinearGradient(colors: [c.deep, c.mid, c.light, .clear], startPoint: .bottom, endPoint: .top)
                 .blur(radius: 36)
                 // max ~0.85 of the window: the wash fades out before the title-bar strip (at 1.05 it hit that edge)
                 .scaleEffect(y: (0.5 + 0.35 * min(max(f, 0), 1.2)) * b, anchor: .bottom)
-                // ponytail: cap 0.95 -> 0.6 and fade the bottom 28% so footer text keeps its contrast (not measured)
-                .opacity((0.4 + 0.55 * min(max(f, 0), 1)) * 0.6 * intro)
+                // ponytail: cap 0.95 -> 0.5 and fade the bottom 28% so footer text keeps its contrast (not measured)
+                .opacity((0.4 + 0.55 * min(max(f, 0), 1)) * 0.5 * intro)
                 .mask(LinearGradient(stops: [.init(color: .black.opacity(0.15), location: 0), .init(color: .black, location: 0.28), .init(color: .black, location: 1)],
                                      startPoint: .bottom, endPoint: .top))
         }
