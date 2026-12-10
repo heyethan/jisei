@@ -35,6 +35,21 @@ final class DaemonTests: XCTestCase {
     }
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
+    func testStatusCarriesBypassWarningsFromIntegrityPass() {
+        var found: [String] = []
+        let d = Daemon(clock: clock, store: store,
+                       pf: PFController(anchor: "com.apple/jisei", runner: runner, tokenFile: dir.appendingPathComponent("token")),
+                       hosts: HostsController(path: hostsURL), resolver: resolver, bypassCheck: { found }, log: { [unowned self] in logs.append($0) })
+        XCTAssertTrue(start(d).ok)
+        XCTAssertEqual(d.handle(.status).warnings, [])
+        found = ["VPN connected (Test VPN)"]
+        run(d, seconds: 16)   // one 15 s integrity pass
+        XCTAssertEqual(d.handle(.status).warnings, ["VPN connected (Test VPN)"])
+        found = []
+        run(d, seconds: 16)
+        XCTAssertEqual(d.handle(.status).warnings, [])
+    }
+
     func makeDaemon(resolver r: Resolver? = nil) -> Daemon {
         Daemon(clock: clock, store: store,
                pf: PFController(anchor: "com.apple/jisei", runner: runner, tokenFile: dir.appendingPathComponent("token")),

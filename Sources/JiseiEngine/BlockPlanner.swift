@@ -6,9 +6,15 @@ public enum BlockMode { case blocklist, allowlist }
 public struct PlanOptions: Equatable {
     public var allowLocalNetworks: Bool
     public var includeCommonSubdomains: Bool
-    public init(allowLocalNetworks: Bool, includeCommonSubdomains: Bool) {
+    /// #17: hosts + 443/853 pf rules for well-known DoH resolvers and iCloud Private Relay. Blocklist mode only.
+    public var blockEncryptedDNS: Bool
+    /// #16: hosts lines for consumer VPN websites. Blocklist mode only.
+    public var blockVPNSites: Bool
+    public init(allowLocalNetworks: Bool, includeCommonSubdomains: Bool, blockEncryptedDNS: Bool = true, blockVPNSites: Bool = false) {
         self.allowLocalNetworks = allowLocalNetworks
         self.includeCommonSubdomains = includeCommonSubdomains
+        self.blockEncryptedDNS = blockEncryptedDNS
+        self.blockVPNSites = blockVPNSites
     }
 }
 
@@ -248,6 +254,14 @@ public struct BlockPlanner {
                     Self.facebookCIDRs.forEach { add($0, nil, nil) }
                 }
             }
+        }
+
+        if mode == .blocklist {
+            if options.blockEncryptedDNS {
+                hosts.formUnion(BypassTables.encryptedDNSHostnames)
+                for ip in BypassTables.encryptedDNSAddresses { for p in BypassTables.encryptedDNSPorts { add(ip, nil, p) } }
+            }
+            if options.blockVPNSites { hosts.formUnion(BypassTables.vpnSiteHostnames) }
         }
 
         var lines: [String] = ["# jisei ruleset"]

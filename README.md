@@ -10,7 +10,7 @@ Status: early development. Nothing here is released yet.
 - Same strength as SelfControl, with its known bugs fixed.
 
 ## Known limits
-A block is hard to cancel, not impossible. A VPN, another device, or an administrator who edits system files can get around it.
+A block is hard to cancel, not impossible. A VPN, another device, or an administrator who edits system files can get around it. See [docs/known-limits.md](docs/known-limits.md) for what Jisei covers and what it does not.
 
 ## Build from source
 Requires macOS 15 or newer and Xcode. Downloads of this app are not notarized by Apple (no paid developer account), so macOS will warn before first launch.

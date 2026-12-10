@@ -11,13 +11,16 @@ final class PfctlSyntaxTests: XCTestCase {
         for mode in [BlockMode.blocklist, .allowlist] {
             for local in [false, true] {
                 for common in [false, true] {
+                  for enc in [false, true] {
                     let rules = BlockPlanner(resolver: resolver).plan(entries: entries, mode: mode,
-                        options: PlanOptions(allowLocalNetworks: local, includeCommonSubdomains: common)).pfRules
+                        options: PlanOptions(allowLocalNetworks: local, includeCommonSubdomains: common,
+                                             blockEncryptedDNS: enc, blockVPNSites: enc)).pfRules
                     let file = FileManager.default.temporaryDirectory.appendingPathComponent("jisei-dryrun-\(UUID()).conf")
                     try rules.write(to: file, atomically: true, encoding: .utf8)
                     defer { try? FileManager.default.removeItem(at: file) }
                     let r = try SystemProcessRunner().run("/sbin/pfctl", ["-n", "-a", "com.apple/jisei.dryrun", "-f", file.path], timeout: 30)
-                    XCTAssertEqual(r.exitCode, 0, "mode=\(mode) local=\(local) common=\(common): \(r.stderr)")
+                    XCTAssertEqual(r.exitCode, 0, "mode=\(mode) local=\(local) common=\(common) enc=\(enc): \(r.stderr)")
+                  }
                 }
             }
         }

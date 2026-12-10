@@ -34,11 +34,14 @@ public final class Daemon {
     private var memState: BlockState?
     private var lastIntegrity: TimeInterval = 0
     private var pendingClear = false
+    private let bypassCheck: () -> [String]
+    private var warnings: [String] = []
 
     // ponytail: pf already carries the ProcessRunner, so none is injected separately.
     public init(clock: Clock, store: StateStore, pf: PFController, hosts: HostsController, resolver: Resolver,
+                bypassCheck: @escaping () -> [String] = { [] },
                 log: @escaping (String) -> Void = { FileHandle.standardError.write(Data(("jiseid: " + $0 + "\n").utf8)) }) {
-        self.clock = clock; self.store = store; self.pf = pf; self.hosts = hosts; self.log = log
+        self.clock = clock; self.store = store; self.pf = pf; self.hosts = hosts; self.bypassCheck = bypassCheck; self.log = log
         timer = TimerKeeper(clock: clock, store: store)
         planner = BlockPlanner(resolver: resolver)
     }
@@ -83,6 +86,7 @@ public final class Daemon {
     /// #10 #11 #15
     private func integrity() {
         lastIntegrity = clock.monotonic
+        warnings = bypassCheck()
         // Re-resolve, but only ever grow the plan: a failed lookup (offline) must not weaken the block.
         let fresh = planner.plan(entries: entries, mode: rec!.mode.engine, options: rec!.options.engine)
         let oldPf = plan.pfRules.split(separator: "\n").map(String.init)
@@ -126,7 +130,7 @@ public final class Daemon {
     private func statusResponse() -> Response {
         guard let r = rec, let rem = remaining() else { return Response(ok: true) }
         return Response(ok: true, state: "active", remainingSeconds: rem, mode: r.mode, entryCount: r.entries.count,
-                        emergencyReadyInSeconds: r.emergencyReadyAt.map { max(0, rem - $0) })
+                        emergencyReadyInSeconds: r.emergencyReadyAt.map { max(0, rem - $0) }, warnings: warnings)
     }
 
     private func startBlock(_ raw: [String], _ mode: Mode, _ options: Options, _ duration: Int) -> Response {
@@ -199,6 +203,7 @@ public final class Daemon {
         plan = planner.plan(entries: entries, mode: r.mode.engine, options: r.options.engine)
         rec = r
         lastIntegrity = clock.monotonic
+        warnings = bypassCheck()
     }
 
     private func applyRules() throws {
@@ -226,7 +231,7 @@ public final class Daemon {
 
     private func endBlock(_ why: String) {
         log(why)
-        rec = nil; entries = []; memState = nil
+        rec = nil; entries = []; memState = nil; warnings = []
         for p in store.paths { try? FileManager.default.removeItem(at: p) }
         pendingClear = !clearRules()
     }
@@ -240,4 +245,5 @@ public final class Daemon {
 }
 
 extension Mode { var engine: BlockMode { self == .blocklist ? .blocklist : .allowlist } }
-extension Options { var engine: PlanOptions { PlanOptions(allowLocalNetworks: allowLocalNetworks, includeCommonSubdomains: includeCommonSubdomains) } }
+extension Options { var engine: PlanOptions { PlanOptions(allowLocalNetworks: allowLocalNetworks, includeCommonSubdomains: includeCommonSubdomains,
+                                                                  blockEncryptedDNS: blockEncryptedDNS, blockVPNSites: blockVPNSites) } }

@@ -9,7 +9,7 @@ let usage = """
 usage:
   sudo jisei install | uninstall
   jisei status
-  jisei start --duration <min> [--allowlist] [--allow-local] [--common-subdomains] [--emergency-delay <min>] <entries-file|->
+  jisei start --duration <min> [--allowlist] [--allow-local] [--common-subdomains] [--no-encrypted-dns-block] [--block-vpn-sites] [--emergency-delay <min>] <entries-file|->
   jisei extend <min>
   jisei emergency request | confirm [phrase]
 """
@@ -30,6 +30,7 @@ func report(_ r: Response) -> Never {
     if !r.ok { die("refused: \(r.error ?? "unknown error")") }
     if r.state == "active" {
         print("block active, \(fmt(r.remainingSeconds ?? 0)) left, \(r.mode?.rawValue ?? "?"), \(r.entryCount ?? 0) entries")
+        for w in r.warnings { print("warning: \(w)") }
         if let e = r.emergencyReadyInSeconds {
             print(e == 0 ? "emergency exit: ready, run `jisei emergency confirm`" : "emergency exit: requested, can be confirmed in \(fmt(e))")
         }
@@ -116,7 +117,7 @@ func readEntries(_ path: String) -> [String] {
 }
 
 func start(_ a: [String]) -> Never {
-    var duration: Int?, delay: Int?, file: String?, mode = Mode.blocklist, local = false, subs = false
+    var duration: Int?, delay: Int?, file: String?, mode = Mode.blocklist, local = false, subs = false, encDNS = true, vpnSites = false
     var i = 0
     while i < a.count {
         switch a[i] {
@@ -125,6 +126,8 @@ func start(_ a: [String]) -> Never {
         case "--allowlist": mode = .allowlist
         case "--allow-local": local = true
         case "--common-subdomains": subs = true
+        case "--no-encrypted-dns-block": encDNS = false
+        case "--block-vpn-sites": vpnSites = true
         default:
             if a[i].hasPrefix("-") && a[i] != "-" { die("unknown option \(a[i])\n" + usage) }
             guard file == nil else { die("only one entries file\n" + usage) }
@@ -134,7 +137,8 @@ func start(_ a: [String]) -> Never {
     }
     guard let duration, let file else { die(usage) }
     report(ask(.startBlock(entries: readEntries(file), mode: mode,
-                           options: Options(allowLocalNetworks: local, includeCommonSubdomains: subs, emergencyDelaySeconds: delay),
+                           options: Options(allowLocalNetworks: local, includeCommonSubdomains: subs, emergencyDelaySeconds: delay,
+                                            blockEncryptedDNS: encDNS, blockVPNSites: vpnSites),
                            durationSeconds: duration)))
 }
 

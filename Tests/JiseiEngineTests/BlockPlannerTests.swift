@@ -9,7 +9,7 @@ final class BlockPlannerTests: XCTestCase {
     }
     func plan(_ inputs: [String], _ mode: BlockMode, local: Bool = false, common: Bool = false) throws -> BlockPlan {
         BlockPlanner(resolver: resolver).plan(entries: try BlockEntry.parseAll(inputs), mode: mode,
-                                              options: PlanOptions(allowLocalNetworks: local, includeCommonSubdomains: common))
+                                              options: PlanOptions(allowLocalNetworks: local, includeCommonSubdomains: common, blockEncryptedDNS: false))
     }
 
     func testBlocklistSnapshot() throws {
@@ -102,5 +102,54 @@ final class BlockPlannerTests: XCTestCase {
                                                options: PlanOptions(allowLocalNetworks: false, includeCommonSubdomains: false))
         XCTAssertFalse(p.pfRules.contains("pass"))
         XCTAssertTrue(p.pfRules.contains("192.0.2.3"))
+    }
+}
+
+final class BypassCoverageTests: XCTestCase {
+    let resolver = FakeResolver(["example.invalid": ["192.0.2.10"]])
+    func plan(_ mode: BlockMode, enc: Bool = true, vpn: Bool = false) throws -> BlockPlan {
+        BlockPlanner(resolver: resolver).plan(entries: try BlockEntry.parseAll(["example.invalid"]), mode: mode,
+            options: PlanOptions(allowLocalNetworks: false, includeCommonSubdomains: false, blockEncryptedDNS: enc, blockVPNSites: vpn))
+    }
+    func hostsHas(_ p: BlockPlan, _ h: String) -> Bool { p.hostsLines.contains("0.0.0.0\t\(h)") && p.hostsLines.contains("::\t\(h)") }
+
+    func testBlocklistDefaultBlocksEncryptedDNS() throws {
+        let p = try plan(.blocklist)
+        for h in ["mask.icloud.com", "mask-h2.icloud.com", "use-application-dns.net", "dns.google", "cloudflare-dns.com"] {
+            XCTAssertTrue(hostsHas(p, h), h)
+        }
+        for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "9.9.9.9"] {
+            for port in [443, 853] { for proto in ["tcp", "udp"] {
+                XCTAssertTrue(p.pfRules.contains("block return out proto \(proto) from any to \(ip) port \(port)\n"), "\(ip) \(port)")
+            } }
+        }
+        XCTAssertFalse(p.pfRules.contains("port 53"))
+        XCTAssertFalse(p.pfRules.contains("port 80"))
+        XCTAssertTrue(hostsHas(p, "example.invalid"))
+    }
+
+    func testEveryRuleToResolverIPIsPort443Or853() throws {
+        let p = try plan(.blocklist)
+        for line in p.pfRules.split(separator: "\n") where line.contains("8.8.8.8") || line.contains("208.67.222.222") {
+            XCTAssertTrue(line.hasSuffix("port 443") || line.hasSuffix("port 853"), String(line))
+        }
+    }
+
+    func testOptionOffRemovesThem() throws {
+        let p = try plan(.blocklist, enc: false)
+        XCTAssertFalse(p.hostsLines.contains { $0.contains("icloud.com") || $0.contains("dns.google") })
+        XCTAssertFalse(p.pfRules.contains("8.8.8.8"))
+        XCTAssertEqual(p.pfRules, try plan(.blocklist, enc: false, vpn: false).pfRules)
+    }
+
+    func testAllowlistUnaffected() throws {
+        XCTAssertEqual(try plan(.allowlist, enc: true, vpn: true), try plan(.allowlist, enc: false, vpn: false))
+    }
+
+    func testVPNSitesOptIn() throws {
+        XCTAssertFalse(hostsHas(try plan(.blocklist), "nordvpn.com"))
+        let p = try plan(.blocklist, vpn: true)
+        XCTAssertTrue(hostsHas(p, "nordvpn.com")); XCTAssertTrue(hostsHas(p, "mullvad.net"))
+        XCTAssertEqual(p.pfRules, try plan(.blocklist).pfRules)   // hosts only
     }
 }

@@ -23,6 +23,7 @@ let daemon = Daemon(
     pf: PFController(anchor: Paths.anchor, runner: SystemProcessRunner(), tokenFile: stateDir.appendingPathComponent("pf-token")),
     hosts: HostsController(path: URL(fileURLWithPath: Paths.hosts)),
     resolver: SystemResolver(),
+    bypassCheck: NetworkBypassDetector(runner: SystemProcessRunner()).warnings,
     log: log)
 daemon.start()
 

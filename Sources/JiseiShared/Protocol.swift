@@ -7,18 +7,28 @@ public struct Options: Codable, Equatable {
     public var includeCommonSubdomains: Bool
     /// Seconds the emergency exit must wait; fixed at block start. nil = daemon default (1 h).
     public var emergencyDelaySeconds: Int?
-    public init(allowLocalNetworks: Bool = false, includeCommonSubdomains: Bool = false, emergencyDelaySeconds: Int? = nil) {
+    /// Default on: block well-known DoH resolvers and iCloud Private Relay (blocklist mode).
+    public var blockEncryptedDNS: Bool
+    /// Default off: hosts-block the main consumer VPN websites (blocklist mode).
+    public var blockVPNSites: Bool
+    public init(allowLocalNetworks: Bool = false, includeCommonSubdomains: Bool = false, emergencyDelaySeconds: Int? = nil,
+                blockEncryptedDNS: Bool = true, blockVPNSites: Bool = false) {
+        self.blockEncryptedDNS = blockEncryptedDNS
+        self.blockVPNSites = blockVPNSites
         self.allowLocalNetworks = allowLocalNetworks
         self.includeCommonSubdomains = includeCommonSubdomains
         self.emergencyDelaySeconds = emergencyDelaySeconds
     }
-    enum K: String, CodingKey { case allowLocalNetworks, includeCommonSubdomains, emergencyDelaySeconds }
+    enum K: String, CodingKey { case allowLocalNetworks, includeCommonSubdomains, emergencyDelaySeconds, blockEncryptedDNS, blockVPNSites }
     public init(from d: Decoder) throws {
-        try rejectUnknownFields(d, allowed: Set(["allowLocalNetworks", "includeCommonSubdomains", "emergencyDelaySeconds"]))
+        try rejectUnknownFields(d, allowed: Set(["allowLocalNetworks", "includeCommonSubdomains", "emergencyDelaySeconds", "blockEncryptedDNS", "blockVPNSites"]))
         let c = try d.container(keyedBy: K.self)
         allowLocalNetworks = try c.decode(Bool.self, forKey: .allowLocalNetworks)
         includeCommonSubdomains = try c.decode(Bool.self, forKey: .includeCommonSubdomains)
         emergencyDelaySeconds = try c.decodeIfPresent(Int.self, forKey: .emergencyDelaySeconds)
+        // absent in state written before P1.7
+        blockEncryptedDNS = try c.decodeIfPresent(Bool.self, forKey: .blockEncryptedDNS) ?? true
+        blockVPNSites = try c.decodeIfPresent(Bool.self, forKey: .blockVPNSites) ?? false
     }
 }
 
@@ -76,11 +86,25 @@ public struct Response: Codable, Equatable {
     public var entryCount: Int?
     /// nil = no emergency exit requested; 0 = can be confirmed now.
     public var emergencyReadyInSeconds: Double?
+    /// Bypass warnings (VPN, proxy) seen during the block. Empty when none.
+    public var warnings: [String]
 
     public init(ok: Bool, error: String? = nil, state: String = "none", remainingSeconds: Double? = nil,
-                mode: Mode? = nil, entryCount: Int? = nil, emergencyReadyInSeconds: Double? = nil) {
+                mode: Mode? = nil, entryCount: Int? = nil, emergencyReadyInSeconds: Double? = nil, warnings: [String] = []) {
+        self.warnings = warnings
         self.ok = ok; self.error = error; self.state = state; self.remainingSeconds = remainingSeconds
         self.mode = mode; self.entryCount = entryCount; self.emergencyReadyInSeconds = emergencyReadyInSeconds
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        state = try c.decode(String.self, forKey: .state)
+        remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
+        mode = try c.decodeIfPresent(Mode.self, forKey: .mode)
+        entryCount = try c.decodeIfPresent(Int.self, forKey: .entryCount)
+        emergencyReadyInSeconds = try c.decodeIfPresent(Double.self, forKey: .emergencyReadyInSeconds)
+        warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []   // older daemon
     }
     public static func fail(_ message: String) -> Response { Response(ok: false, error: message) }
 }
