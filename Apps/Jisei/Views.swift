@@ -19,7 +19,8 @@ private let margin: CGFloat = 24
 struct GlassGroup<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        if #available(macOS 26, *) { GlassEffectContainer(spacing: 24) { content } } else { content }
+        // spacing 0: neighbouring buttons (12 pt apart) must not fuse into one blob; only glassEffectID morphs blend.
+        if #available(macOS 26, *) { GlassEffectContainer(spacing: 0) { content } } else { content }
     }
 }
 
@@ -85,7 +86,9 @@ struct MainView: View {
                         Text("ends \(fmt12(ctx.date.addingTimeInterval(Double(model.minutes * 60))))").foregroundStyle(.secondary)
                     }
                 }
-                Slider(value: $model.stopIndex, in: 0...Double(Duration.stops.count - 1), step: 1).accessibilityLabel("Block duration")
+                // no `step:` (macOS draws a tick per step); snap to whole stops in the binding instead
+                Slider(value: Binding(get: { model.stopIndex }, set: { model.stopIndex = $0.rounded() }),
+                       in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Block duration")
             }
             Notes()
             Footer(buttonTitle: "Edit Blocklist") { openWindow(id: "blocklist") }
@@ -183,7 +186,8 @@ struct ExtendSheet: View {
                 Spacer()
                 Text("new end \(fmt12((model.endsAt ?? Date()).addingTimeInterval(Double(minutes * 60))))").foregroundStyle(.secondary)
             }
-            Slider(value: $index, in: 0...Double(Duration.stops.count - 1), step: 1).accessibilityLabel("Extension")
+            Slider(value: Binding(get: { index }, set: { index = $0.rounded() }),
+                   in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Extension")
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).secondaryButton()
