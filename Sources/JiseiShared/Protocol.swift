@@ -2,7 +2,26 @@ import Foundation
 
 public enum Mode: String, Codable { case blocklist, allowlist }
 
+/// locked: emergency exit after the default 1 h delay. gentle: 2 min. Same phrase either way.
+public enum Strictness: String, Codable { case locked, gentle }
+
+/// Names of profiles and schedules.
+public func isValidName(_ s: String) -> Bool {
+    (1...64).contains(s.count) && s.utf8.allSatisfy { ($0 | 0x20 >= 97 && $0 | 0x20 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 32 || $0 == 95 || $0 == 45 }
+}
+
+/// A recurring block. `weekdays` use Foundation numbering (1 = Sunday ... 7 = Saturday); `start` is local "HH:MM", 24 h.
+public struct Schedule: Codable, Equatable {
+    public var name: String, weekdays: [Int], start: String, durationSeconds: Int
+    public var entries: [String], mode: Mode, options: Options
+    public init(name: String, weekdays: [Int], start: String, durationSeconds: Int, entries: [String], mode: Mode, options: Options) {
+        self.name = name; self.weekdays = weekdays; self.start = start; self.durationSeconds = durationSeconds
+        self.entries = entries; self.mode = mode; self.options = options
+    }
+}
+
 public struct Options: Codable, Equatable {
+    public var strictness: Strictness
     public var allowLocalNetworks: Bool
     public var includeCommonSubdomains: Bool
     /// Seconds the emergency exit must wait; fixed at block start. nil = daemon default (1 h).
@@ -12,16 +31,17 @@ public struct Options: Codable, Equatable {
     /// Default off: hosts-block the main consumer VPN websites (blocklist mode).
     public var blockVPNSites: Bool
     public init(allowLocalNetworks: Bool = false, includeCommonSubdomains: Bool = false, emergencyDelaySeconds: Int? = nil,
-                blockEncryptedDNS: Bool = true, blockVPNSites: Bool = false) {
+                blockEncryptedDNS: Bool = true, blockVPNSites: Bool = false, strictness: Strictness = .locked) {
+        self.strictness = strictness
         self.blockEncryptedDNS = blockEncryptedDNS
         self.blockVPNSites = blockVPNSites
         self.allowLocalNetworks = allowLocalNetworks
         self.includeCommonSubdomains = includeCommonSubdomains
         self.emergencyDelaySeconds = emergencyDelaySeconds
     }
-    enum K: String, CodingKey { case allowLocalNetworks, includeCommonSubdomains, emergencyDelaySeconds, blockEncryptedDNS, blockVPNSites }
+    enum K: String, CodingKey { case allowLocalNetworks, includeCommonSubdomains, emergencyDelaySeconds, blockEncryptedDNS, blockVPNSites, strictness }
     public init(from d: Decoder) throws {
-        try rejectUnknownFields(d, allowed: Set(["allowLocalNetworks", "includeCommonSubdomains", "emergencyDelaySeconds", "blockEncryptedDNS", "blockVPNSites"]))
+        try rejectUnknownFields(d, allowed: Set(["allowLocalNetworks", "includeCommonSubdomains", "emergencyDelaySeconds", "blockEncryptedDNS", "blockVPNSites", "strictness"]))
         let c = try d.container(keyedBy: K.self)
         allowLocalNetworks = try c.decode(Bool.self, forKey: .allowLocalNetworks)
         includeCommonSubdomains = try c.decode(Bool.self, forKey: .includeCommonSubdomains)
@@ -29,6 +49,7 @@ public struct Options: Codable, Equatable {
         // absent in state written before P1.7
         blockEncryptedDNS = try c.decodeIfPresent(Bool.self, forKey: .blockEncryptedDNS) ?? true
         blockVPNSites = try c.decodeIfPresent(Bool.self, forKey: .blockVPNSites) ?? false
+        strictness = try c.decodeIfPresent(Strictness.self, forKey: .strictness) ?? .locked
     }
 }
 
@@ -36,12 +57,17 @@ public struct Options: Codable, Equatable {
 public enum Request: Codable, Equatable {
     case status
     case startBlock(entries: [String], mode: Mode, options: Options, durationSeconds: Int)
+    /// Validates and plans exactly like startBlock, applies nothing.
+    case previewBlock(entries: [String], mode: Mode, options: Options, durationSeconds: Int)
     case extendBlock(seconds: Int)
+    case addSchedule(Schedule)
+    case listSchedules
+    case removeSchedule(name: String)
     case addEntries([String])
     case requestEmergencyExit
     case confirmEmergencyExit(phrase: String)
 
-    enum K: String, CodingKey { case op, entries, mode, options, durationSeconds, seconds, phrase }
+    enum K: String, CodingKey { case op, entries, mode, options, durationSeconds, seconds, phrase, name }
 
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
@@ -53,6 +79,15 @@ public enum Request: Codable, Equatable {
             try only("entries", "mode", "options", "durationSeconds")
             self = .startBlock(entries: try c.decode([String].self, forKey: .entries), mode: try c.decode(Mode.self, forKey: .mode),
                                options: try c.decode(Options.self, forKey: .options), durationSeconds: try c.decode(Int.self, forKey: .durationSeconds))
+        case "previewBlock":
+            try only("entries", "mode", "options", "durationSeconds")
+            self = .previewBlock(entries: try c.decode([String].self, forKey: .entries), mode: try c.decode(Mode.self, forKey: .mode),
+                                 options: try c.decode(Options.self, forKey: .options), durationSeconds: try c.decode(Int.self, forKey: .durationSeconds))
+        case "addSchedule":
+            try only("name", "weekdays", "start", "durationSeconds", "entries", "mode", "options")
+            self = .addSchedule(try Schedule(from: d))
+        case "listSchedules": try only(); self = .listSchedules
+        case "removeSchedule": try only("name"); self = .removeSchedule(name: try c.decode(String.self, forKey: .name))
         case "extendBlock": try only("seconds"); self = .extendBlock(seconds: try c.decode(Int.self, forKey: .seconds))
         case "addEntries": try only("entries"); self = .addEntries(try c.decode([String].self, forKey: .entries))
         case "requestEmergencyExit": try only(); self = .requestEmergencyExit
@@ -68,6 +103,12 @@ public enum Request: Codable, Equatable {
         case .startBlock(let entries, let mode, let options, let dur):
             try c.encode("startBlock", forKey: .op); try c.encode(entries, forKey: .entries); try c.encode(mode, forKey: .mode)
             try c.encode(options, forKey: .options); try c.encode(dur, forKey: .durationSeconds)
+        case .previewBlock(let entries, let mode, let options, let dur):
+            try c.encode("previewBlock", forKey: .op); try c.encode(entries, forKey: .entries); try c.encode(mode, forKey: .mode)
+            try c.encode(options, forKey: .options); try c.encode(dur, forKey: .durationSeconds)
+        case .addSchedule(let s): try c.encode("addSchedule", forKey: .op); try s.encode(to: e)
+        case .listSchedules: try c.encode("listSchedules", forKey: .op)
+        case .removeSchedule(let n): try c.encode("removeSchedule", forKey: .op); try c.encode(n, forKey: .name)
         case .extendBlock(let s): try c.encode("extendBlock", forKey: .op); try c.encode(s, forKey: .seconds)
         case .addEntries(let en): try c.encode("addEntries", forKey: .op); try c.encode(en, forKey: .entries)
         case .requestEmergencyExit: try c.encode("requestEmergencyExit", forKey: .op)
@@ -88,9 +129,18 @@ public struct Response: Codable, Equatable {
     public var emergencyReadyInSeconds: Double?
     /// Bypass warnings (VPN, proxy) seen during the block. Empty when none.
     public var warnings: [String]
+    /// Real end of the block (or of the previewed block), Unix seconds.
+    public var endsAt: Double?
+    public var strictness: Strictness?
+    /// Preview only.
+    public var pfRuleCount: Int?
+    public var hostsLineCount: Int?
+    public var schedules: [Schedule]
 
     public init(ok: Bool, error: String? = nil, state: String = "none", remainingSeconds: Double? = nil,
-                mode: Mode? = nil, entryCount: Int? = nil, emergencyReadyInSeconds: Double? = nil, warnings: [String] = []) {
+                mode: Mode? = nil, entryCount: Int? = nil, emergencyReadyInSeconds: Double? = nil, warnings: [String] = [],
+                endsAt: Double? = nil, strictness: Strictness? = nil, pfRuleCount: Int? = nil, hostsLineCount: Int? = nil, schedules: [Schedule] = []) {
+        self.endsAt = endsAt; self.strictness = strictness; self.pfRuleCount = pfRuleCount; self.hostsLineCount = hostsLineCount; self.schedules = schedules
         self.warnings = warnings
         self.ok = ok; self.error = error; self.state = state; self.remainingSeconds = remainingSeconds
         self.mode = mode; self.entryCount = entryCount; self.emergencyReadyInSeconds = emergencyReadyInSeconds
@@ -105,6 +155,11 @@ public struct Response: Codable, Equatable {
         entryCount = try c.decodeIfPresent(Int.self, forKey: .entryCount)
         emergencyReadyInSeconds = try c.decodeIfPresent(Double.self, forKey: .emergencyReadyInSeconds)
         warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []   // older daemon
+        endsAt = try c.decodeIfPresent(Double.self, forKey: .endsAt)
+        strictness = try c.decodeIfPresent(Strictness.self, forKey: .strictness)
+        pfRuleCount = try c.decodeIfPresent(Int.self, forKey: .pfRuleCount)
+        hostsLineCount = try c.decodeIfPresent(Int.self, forKey: .hostsLineCount)
+        schedules = try c.decodeIfPresent([Schedule].self, forKey: .schedules) ?? []
     }
     public static func fail(_ message: String) -> Response { Response(ok: false, error: message) }
 }

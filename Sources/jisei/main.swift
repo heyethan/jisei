@@ -9,8 +9,14 @@ let usage = """
 usage:
   sudo jisei install | uninstall
   jisei status
-  jisei start --duration <min> [--allowlist] [--allow-local] [--common-subdomains] [--no-encrypted-dns-block] [--block-vpn-sites] [--emergency-delay <min>] <entries-file|->
+  jisei start (--duration <min> | --until <time>) [--yes] [flags] (<entries-file|-> | --profile <name>)
+  jisei add <entries-file|->
   jisei extend <min>
+  jisei profile save <name> [flags] <entries-file|-> | list | show <name> | delete <name>
+  jisei schedule add <name> --days mon,tue,... --at <time> (--duration <min> | --until <time>) [flags] (<entries-file|-> | --profile <name>)
+  jisei schedule list | remove <name>
+flags: [--allowlist] [--allow-local] [--common-subdomains] [--no-encrypted-dns-block] [--block-vpn-sites] [--emergency-delay <min>] [--strictness locked|gentle]
+times: 5pm, 5:30pm or 17:00 (local); shown as 12-hour
   jisei emergency request | confirm [phrase]
 """
 
@@ -29,7 +35,7 @@ func fmt(_ s: Double) -> String { "\(Int(s) / 3600)h \(Int(s) % 3600 / 60)m \(In
 func report(_ r: Response) -> Never {
     if !r.ok { die("refused: \(r.error ?? "unknown error")") }
     if r.state == "active" {
-        print("block active, \(fmt(r.remainingSeconds ?? 0)) left, \(r.mode?.rawValue ?? "?"), \(r.entryCount ?? 0) entries")
+        print("block active, \(fmt(r.remainingSeconds ?? 0)) left, ends \(r.endsAt.map { fmtEnd($0) } ?? "?"), \(r.mode?.rawValue ?? "?"), \(r.entryCount ?? 0) entries, \(r.strictness?.rawValue ?? "locked")")
         for w in r.warnings { print("warning: \(w)") }
         if let e = r.emergencyReadyInSeconds {
             print(e == 0 ? "emergency exit: ready, run `jisei emergency confirm`" : "emergency exit: requested, can be confirmed in \(fmt(e))")
@@ -108,38 +114,134 @@ func uninstall() {
     exit(0)
 }
 
-func readEntries(_ path: String) -> [String] {
+func readText(_ path: String) -> String {
     let data: Data
     if path == "-" { data = FileHandle.standardInput.readDataToEndOfFile() }
     else { guard let d = FileManager.default.contents(atPath: path) else { die("cannot read \(path)") }; data = d }
     guard let text = String(data: data, encoding: .utf8) else { die("entries file is not UTF-8") }
-    return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    return text
+}
+
+/// Reads, dedupes and validates a list, prints the report, and refuses when nothing is valid (#23).
+func readEntries(_ path: String) -> [String] {
+    let r = EntryReport(text: readText(path))
+    print(r.summary)
+    if r.accepted.isEmpty { die("no valid entries; nothing sent") }
+    return r.accepted
+}
+
+func tryOrDie<T>(_ f: () throws -> T) -> T {
+    do { return try f() } catch let e as CLIError { die(e.message + "\n" + usage) } catch { die("\(error)") }
+}
+
+let profiles = ProfileStore()
+
+/// Entries, mode and options from `--profile` or a file argument, with flags applied on top.
+func resolveProfile(_ f: Flags, file: String?) -> Profile {
+    var p: Profile
+    if let name = f.profile {
+        guard file == nil else { die("use either --profile or an entries file, not both") }
+        p = tryOrDie { try profiles.load(name) }
+    } else {
+        guard let file else { die("need an entries file or --profile\n" + usage) }
+        p = Profile(entries: readEntries(file), mode: .blocklist, options: Options())
+    }
+    return f.apply(to: p)
+}
+
+/// --duration, or --until (next occurrence of that time)
+func blockSeconds(_ f: Flags) -> Int {
+    switch (f.duration, f.until) {
+    case (let d?, nil): return d
+    case (nil, let u?): return tryOrDie { try secondsUntil(u, now: Date()) }
+    default: die("give exactly one of --duration or --until\n" + usage)
+    }
 }
 
 func start(_ a: [String]) -> Never {
-    var duration: Int?, delay: Int?, file: String?, mode = Mode.blocklist, local = false, subs = false, encDNS = true, vpnSites = false
-    var i = 0
-    while i < a.count {
-        switch a[i] {
-        case "--duration": i += 1; duration = minutes(i < a.count ? a[i] : nil)
-        case "--emergency-delay": i += 1; delay = minutes(i < a.count ? a[i] : nil)
-        case "--allowlist": mode = .allowlist
-        case "--allow-local": local = true
-        case "--common-subdomains": subs = true
-        case "--no-encrypted-dns-block": encDNS = false
-        case "--block-vpn-sites": vpnSites = true
-        default:
-            if a[i].hasPrefix("-") && a[i] != "-" { die("unknown option \(a[i])\n" + usage) }
-            guard file == nil else { die("only one entries file\n" + usage) }
-            file = a[i]
-        }
-        i += 1
+    let f = tryOrDie { try Flags(a) }
+    guard f.positionals.count <= 1 else { die("only one entries file\n" + usage) }
+    let p = resolveProfile(f, file: f.positionals.first)
+    let secs = blockSeconds(f)
+    if !f.yes {
+        guard isatty(0) == 1 else { die("refusing to start without confirmation: stdin is not a terminal. Pass --yes to start anyway") }
+        let r = ask(.previewBlock(entries: p.entries, mode: p.mode, options: p.options, durationSeconds: secs))
+        guard r.ok else { die("refused: \(r.error ?? "unknown error")") }
+        print("""
+        This block will end \(r.endsAt.map { fmtEnd($0) } ?? "?"), in \(fmt(r.remainingSeconds ?? 0)). It cannot be shortened.
+          mode: \(r.mode?.rawValue ?? "?"), strictness: \(r.strictness?.rawValue ?? "locked")
+          \(r.entryCount ?? 0) entries, \(r.pfRuleCount ?? 0) pf rules, \(r.hostsLineCount ?? 0) hosts lines
+        """)
+        for w in r.warnings { print("  warning: \(w)") }
+        print("Start? [y/N] ", terminator: "")
+        guard let yes = readLine(), ["y", "yes"].contains(yes.lowercased()) else { print("not started"); exit(0) }
     }
-    guard let duration, let file else { die(usage) }
-    report(ask(.startBlock(entries: readEntries(file), mode: mode,
-                           options: Options(allowLocalNetworks: local, includeCommonSubdomains: subs, emergencyDelaySeconds: delay,
-                                            blockEncryptedDNS: encDNS, blockVPNSites: vpnSites),
-                           durationSeconds: duration)))
+    report(ask(.startBlock(entries: p.entries, mode: p.mode, options: p.options, durationSeconds: secs)))
+}
+
+func profileCommand(_ a: [String]) -> Never {
+    switch (a.first, a.count) {
+    case ("save", _):
+        let f = tryOrDie { try Flags(Array(a.dropFirst())) }
+        guard f.positionals.count == 2, f.profile == nil else { die(usage) }
+        guard isValidName(f.positionals[0]) else { die("profile name: 1-64 letters, digits, space, _ or -") }
+        let p = resolveProfile(f, file: f.positionals[1])
+        tryOrDie { try profiles.save(f.positionals[0], p) }
+        print("profile \(f.positionals[0]) saved")
+    case ("list", 1): profiles.list().forEach { print($0) }
+    case ("show", 2):
+        let p = tryOrDie { try profiles.load(a[1]) }
+        print("mode: \(p.mode.rawValue), strictness: \(p.options.strictness.rawValue), \(p.entries.count) entries")
+        p.entries.forEach { print("  \($0)") }
+    case ("delete", 2):
+        tryOrDie { try profiles.delete(a[1]) }
+        print("profile \(a[1]) deleted")
+    default: die(usage)
+    }
+    exit(0)
+}
+
+func scheduleCommand(_ a: [String]) -> Never {
+    switch a.first {
+    case "add":
+        let f = tryOrDie { try Flags(Array(a.dropFirst())) }
+        guard let name = f.positionals.first, f.positionals.count <= 2, let days = f.days, let at = f.at else { die(usage) }
+        guard let c = parseClock(at) else { die("cannot read time \"\(at)\"\n" + usage) }
+        let secs: Int
+        switch (f.duration, f.until) {
+        case (let d?, nil): secs = d
+        case (nil, let u?):
+            guard let e = parseClock(u) else { die("cannot read time \"\(u)\"\n" + usage) }
+            secs = ((e.hour * 60 + e.minute - c.hour * 60 - c.minute + 1440) % 1440) * 60
+            if secs == 0 { die("--until equals --at") }
+        default: die("give exactly one of --duration or --until\n" + usage)
+        }
+        let p = resolveProfile(f, file: f.positionals.count == 2 ? f.positionals[1] : nil)
+        let start = String(format: "%02d:%02d", c.hour, c.minute)
+        let r = ask(.addSchedule(Schedule(name: name, weekdays: tryOrDie { try parseDays(days) }, start: start, durationSeconds: secs,
+                                          entries: p.entries, mode: p.mode, options: p.options)))
+        guard r.ok else { die("refused: \(r.error ?? "unknown error")") }
+        print("schedule \(name) saved")
+        exit(0)
+    case "list":
+        let r = ask(.listSchedules)
+        guard r.ok else { die("refused: \(r.error ?? "unknown error")") }
+        if r.schedules.isEmpty { print("no schedules") }
+        for s in r.schedules {
+            let p = s.start.split(separator: ":").compactMap { Int($0) }
+            let total = (p.first ?? 0) * 60 + (p.last ?? 0) + s.durationSeconds / 60
+            let end = fmt12(hour: total / 60 % 24, minute: total % 60)
+            print("\(s.name): \(s.weekdays.map(dayName).joined(separator: " ")) \(fmt12(hhmm: s.start)) to \(end) (\(fmt(Double(s.durationSeconds)))), \(s.mode.rawValue), \(s.entries.count) entries, \(s.options.strictness.rawValue)")
+        }
+        exit(0)
+    case "remove":
+        guard a.count == 2 else { die(usage) }
+        let r = ask(.removeSchedule(name: a[1]))
+        guard r.ok else { die("refused: \(r.error ?? "unknown error")") }
+        print("schedule \(a[1]) removed")
+        exit(0)
+    default: die(usage)
+    }
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -148,6 +250,9 @@ case "install": install()
 case "uninstall": uninstall()
 case "status": report(ask(.status))
 case "start": start(Array(args.dropFirst()))
+case "add": guard args.count == 2 else { die(usage) }; report(ask(.addEntries(readEntries(args[1]))))
+case "profile": profileCommand(Array(args.dropFirst()))
+case "schedule": scheduleCommand(Array(args.dropFirst()))
 case "extend": report(ask(.extendBlock(seconds: minutes(args.count == 2 ? args[1] : nil))))
 case "emergency":
     switch args.count > 1 ? args[1] : "" {

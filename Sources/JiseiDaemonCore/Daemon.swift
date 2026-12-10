@@ -11,7 +11,7 @@ import JiseiShared
 /// open: rules are cleared and the event is logged (#47).
 public final class Daemon {
     static let minDuration = 60, maxDuration = 86_400
-    static let defaultDelay = 3_600
+    static let defaultDelay = 3_600, gentleDelay = 120
     static let integrityEvery: TimeInterval = 15
 
     struct Record: Codable {
@@ -26,6 +26,11 @@ public final class Daemon {
     private let clock: Clock, store: StateStore, timer: TimerKeeper
     private let pf: PFController, hosts: HostsController, planner: BlockPlanner
     private let log: (String) -> Void
+    private let calendar: Calendar
+    private let schedulesFile: URL
+    private var schedules: [Schedule]
+    /// Start instant of the window each schedule last fired for, so an emergency exit is not undone next tick.
+    private var fired: [String: Date] = [:]
     private let lock = NSLock()
 
     private var rec: Record?
@@ -39,9 +44,12 @@ public final class Daemon {
 
     // ponytail: pf already carries the ProcessRunner, so none is injected separately.
     public init(clock: Clock, store: StateStore, pf: PFController, hosts: HostsController, resolver: Resolver,
-                bypassCheck: @escaping () -> [String] = { [] },
+                bypassCheck: @escaping () -> [String] = { [] }, calendar: Calendar = .current,
                 log: @escaping (String) -> Void = { FileHandle.standardError.write(Data(("jiseid: " + $0 + "\n").utf8)) }) {
         self.clock = clock; self.store = store; self.pf = pf; self.hosts = hosts; self.bypassCheck = bypassCheck; self.log = log
+        self.calendar = calendar
+        schedulesFile = store.paths[0].deletingLastPathComponent().appendingPathComponent("schedules.json")
+        schedules = (try? Data(contentsOf: schedulesFile)).flatMap { try? JSONDecoder().decode([Schedule].self, from: $0) } ?? []
         timer = TimerKeeper(clock: clock, store: store)
         planner = BlockPlanner(resolver: resolver)
     }
@@ -71,7 +79,7 @@ public final class Daemon {
     public func tick() {
         lock.lock(); defer { lock.unlock() }
         if pendingClear { pendingClear = !clearRules() }
-        guard rec != nil else { return }
+        guard rec != nil else { fireSchedules(); return }
         restoreStateIfMissing()
         guard let st = try? timer.status() else { log("tick: could not checkpoint state"); return }
         switch st {
@@ -115,6 +123,10 @@ public final class Daemon {
         switch request {
         case .status: return statusResponse()
         case .startBlock(let raw, let mode, let options, let duration): return startBlock(raw, mode, options, duration)
+        case .previewBlock(let raw, let mode, let options, let duration): return preview(raw, mode, options, duration)
+        case .addSchedule(let s): return addSchedule(s)
+        case .listSchedules: return Response(ok: true, schedules: schedules)
+        case .removeSchedule(let name): return removeSchedule(name)
         case .extendBlock(let seconds): return extend(seconds)
         case .addEntries(let raw): return addEntries(raw)
         case .requestEmergencyExit: return requestEmergency()
@@ -130,16 +142,35 @@ public final class Daemon {
     private func statusResponse() -> Response {
         guard let r = rec, let rem = remaining() else { return Response(ok: true) }
         return Response(ok: true, state: "active", remainingSeconds: rem, mode: r.mode, entryCount: r.entries.count,
-                        emergencyReadyInSeconds: r.emergencyReadyAt.map { max(0, rem - $0) }, warnings: warnings)
+                        emergencyReadyInSeconds: r.emergencyReadyAt.map { max(0, rem - $0) }, warnings: warnings,
+                        endsAt: clock.wall.timeIntervalSince1970 + rem, strictness: r.options.strictness)
+    }
+
+    private struct Refusal: Error { var message: String }
+
+    private func prepare(_ raw: [String], _ mode: Mode, _ options: Options, _ duration: Int) throws -> Record {
+        guard (Self.minDuration...Self.maxDuration).contains(duration) else { throw Refusal(message: "duration must be 60 seconds to 24 hours") }
+        let delay = options.emergencyDelaySeconds ?? (options.strictness == .gentle ? Self.gentleDelay : Self.defaultDelay)
+        guard (Self.minDuration...Self.maxDuration).contains(delay) else { throw Refusal(message: "emergency delay must be 60 seconds to 24 hours") }
+        guard !raw.isEmpty else { throw Refusal(message: "no entries") }
+        return Record(entries: raw, mode: mode, options: options, emergencyDelay: delay, emergencyReadyAt: nil)
+    }
+
+    private func preview(_ raw: [String], _ mode: Mode, _ options: Options, _ duration: Int) -> Response {
+        guard rec == nil else { return .fail("a block is already active") }
+        do {
+            let r = try prepare(raw, mode, options, duration)
+            let p = planner.plan(entries: try BlockEntry.parseAll(r.entries), mode: mode.engine, options: options.engine)
+            return Response(ok: true, state: "preview", remainingSeconds: Double(duration), mode: mode, entryCount: raw.count, warnings: bypassCheck(),
+                            endsAt: clock.wall.timeIntervalSince1970 + Double(duration), strictness: options.strictness,
+                            pfRuleCount: p.pfRules.split(separator: "\n").filter { !$0.hasPrefix("#") }.count, hostsLineCount: p.hostsLines.count)
+        } catch let e as Refusal { return .fail(e.message) } catch { return .fail("invalid entries: \(error)") }
     }
 
     private func startBlock(_ raw: [String], _ mode: Mode, _ options: Options, _ duration: Int) -> Response {
         guard rec == nil else { return .fail("a block is already active") }
-        guard (Self.minDuration...Self.maxDuration).contains(duration) else { return .fail("duration must be 60 seconds to 24 hours") }
-        let delay = options.emergencyDelaySeconds ?? Self.defaultDelay
-        guard (Self.minDuration...Self.maxDuration).contains(delay) else { return .fail("emergency delay must be 60 seconds to 24 hours") }
-        guard !raw.isEmpty else { return .fail("no entries") }
-        let r = Record(entries: raw, mode: mode, options: options, emergencyDelay: delay, emergencyReadyAt: nil)
+        let r: Record
+        do { r = try prepare(raw, mode, options, duration) } catch let e as Refusal { return .fail(e.message) } catch { return .fail("\(error)") }
         do {
             try adopt(r)
             try timer.start(duration: TimeInterval(duration), meta: JSONEncoder().encode(r))
@@ -192,6 +223,59 @@ public final class Daemon {
         guard phrase == Constants.emergencyPhrase else { return .fail("the phrase does not match") }
         endBlock("emergency exit confirmed")
         return Response(ok: true)
+    }
+
+    // MARK: schedules (#30)
+
+    private func saveSchedules(_ new: [Schedule]) -> Bool {
+        do { try JSONEncoder().encode(new).write(to: schedulesFile, options: .atomic); schedules = new; return true }
+        catch { log("could not save schedules: \(error)"); return false }
+    }
+
+    private static func hhmm(_ s: String) -> (Int, Int)? {
+        let p = s.split(separator: ":", omittingEmptySubsequences: false)
+        guard p.count == 2, p[0].count == 2, p[1].count == 2, let h = Int(p[0]), let m = Int(p[1]), h < 24, m < 60 else { return nil }
+        return (h, m)
+    }
+
+    private func addSchedule(_ s: Schedule) -> Response {
+        guard isValidName(s.name) else { return .fail("schedule name: 1-64 letters, digits, space, _ or -") }
+        guard !s.weekdays.isEmpty, s.weekdays.allSatisfy({ (1...7).contains($0) }) else { return .fail("weekdays must be 1-7") }
+        guard Self.hhmm(s.start) != nil else { return .fail("start must be HH:MM") }
+        do {
+            _ = try BlockEntry.parseAll(s.entries)
+            _ = try prepare(s.entries, s.mode, s.options, s.durationSeconds)
+        } catch let e as Refusal { return .fail(e.message) } catch { return .fail("invalid entries: \(error)") }
+        let exists = schedules.contains { $0.name == s.name }
+        if exists && rec != nil { return .fail("a schedule cannot be edited while a block is active") }
+        guard saveSchedules(schedules.filter { $0.name != s.name } + [s]) else { return .fail("could not save schedule") }
+        return Response(ok: true, schedules: schedules)
+    }
+
+    private func removeSchedule(_ name: String) -> Response {
+        guard rec == nil else { return .fail("a schedule cannot be removed while a block is active") }
+        guard schedules.contains(where: { $0.name == name }) else { return .fail("no such schedule") }
+        guard saveSchedules(schedules.filter { $0.name != name }) else { return .fail("could not save schedules") }
+        return Response(ok: true, schedules: schedules)
+    }
+
+    /// Called every tick while no block runs. Covers both "start time just passed" and "daemon came up inside a window".
+    private func fireSchedules() {
+        let now = clock.wall
+        for s in schedules {
+            guard let (h, m) = Self.hhmm(s.start) else { continue }
+            for back in 0...1 {   // today's window, or yesterday's still running past midnight
+                guard let day = calendar.date(byAdding: .day, value: -back, to: now),
+                      let begin = calendar.date(bySettingHour: h, minute: m, second: 0, of: day),
+                      s.weekdays.contains(calendar.component(.weekday, from: begin)), begin <= now, fired[s.name] != begin else { continue }
+                let left = begin.addingTimeInterval(Double(s.durationSeconds)).timeIntervalSince(now)
+                guard left >= Double(Self.minDuration) else { continue }
+                fired[s.name] = begin
+                let r = startBlock(s.entries, s.mode, s.options, Int(left))
+                log("schedule \(s.name): \(r.ok ? "started" : "could not start (\(r.error ?? "?"))")")
+                return
+            }
+        }
     }
 
     // MARK: internals
