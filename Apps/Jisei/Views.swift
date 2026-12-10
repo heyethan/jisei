@@ -34,8 +34,8 @@ struct GlassGroup<Content: View>: View {
 /// nil = fit the content (add/extend/emergency: fixed heights left empty bands; emergency also grows per step).
 private func height(_ s: Screen) -> CGFloat? {
     switch s {
-    case .home: 328
-    case .running: 384
+    case .home: 290
+    case .running: 352
     case .blocklist: 460
     case .add, .extend, .emergency: nil
     }
@@ -476,6 +476,7 @@ struct BlocklistView: View {
                     Image(systemName: "ellipsis").frame(width: 14, height: 14).padding(7).glass(nil, circle: true).contentShape(Circle())
                 }
                 .menuStyle(.borderlessButton).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .padding(.trailing, -10)   // ponytail: borderless Menu keeps ~10 pt internal inset; pull it onto the right margin (measured live)
                 .accessibilityLabel("More").disabled(locked)
                 .reveal(0.18, x: 12)
             }
