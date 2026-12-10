@@ -140,6 +140,9 @@ struct SubScreen<Content: View>: View {
                 .padding(.top, 16).padding([.horizontal, .bottom], margin)
         }
         .ignoresSafeArea(.container, edges: .top)
+        // ponytail: the header moved into the 28 pt title bar, but the content-sized window still reserves that
+        // inset, which showed up as an empty band at the bottom; reclaim it. Re-measure if the title bar height changes.
+        .padding(.bottom, -28)
     }
 }
 
@@ -309,7 +312,6 @@ struct AddView: View {
                 .font(.callout).foregroundStyle(Color.problem).transition(.blurFade)
             }
             Notes()
-            Spacer(minLength: 0)
             HStack {
                 Spacer()
                 Button { submit() } label: {
@@ -384,7 +386,6 @@ struct ExtendView: View {
             .onChange(of: index) { haptic(.alignment) }
             .padding(16).panel()
             Notes()
-            Spacer(minLength: 0)
             HStack {
                 Spacer()
                 Button("Extend") { apply() }
@@ -681,7 +682,6 @@ struct EmergencyView: View {
                     .allowsHitTesting(!busy).errorFeedback(failed).reveal(0.18, x: 12)
             }
             Notes()
-            Spacer(minLength: 0)
         }
     }
 }
