@@ -282,52 +282,208 @@ struct ExtendView: View {
     }
 }
 
+private extension Color {
+    /// Inline validation text: red spectrum, never amber/blue.
+    static let problem = adaptive(light: 0xDC2626, dark: 0xF87171)
+    /// Neutral graphite monogram fill; white letter holds >= 4.5:1 in both appearances.
+    static let monogram = adaptive(light: 0x6B6B70, dark: 0x58585C)
+}
+
 struct BlocklistView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection = Set<String>()
     @State private var importing = false
+    @State private var confirmClear = false
     @State private var importNote: String?
+    @State private var draft = ""
+    @State private var problems: [String] = []
+    @State private var problemsFor = ""
+    @State private var searching = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    /// Commas, semicolons and spaces separate entries like newlines do (pasted lists).
+    private static func lines(_ s: String) -> String { String(s.map { ",; \t".contains($0) ? "\n" : $0 }) }
+
+    private var visible: [String] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return q.isEmpty ? model.entries : model.entries.filter { $0.lowercased().contains(q) }
+    }
+
+    private func submit() {
+        let r = EntryReport(text: Self.lines(draft))
+        importNote = nil
+        withAnimation(reduceMotion ? M.short : M.soft) {
+            model.add(r.accepted)
+            problems = r.rejected.map { "\($0.text.prefix(40)): \($0.reason)" }
+            draft = r.rejected.map(\.text).joined(separator: " ")   // invalid input stays for correction
+            problemsFor = draft
+        }
+    }
+
+    private func remove(_ gone: Set<String>) {
+        withAnimation(reduceMotion ? M.short : M.soft) { model.remove(gone) }
+        selection.subtract(gone)
+    }
 
     var body: some View {
-        @Bindable var model = model
         let locked = model.isRunning
-        SubScreen(title: locked ? "Blocklist (read-only)" : "Blocklist") {
-            Picker("List type", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
-                Text("Blocklist").tag(Mode.blocklist)
-                Text("Allowlist").tag(Mode.allowlist)
-            }
-            .pickerStyle(.segmented).labelsHidden().disabled(locked)
-            if locked {
-                Text("The list is read-only while a block is running.").foregroundStyle(.secondary)
-            } else if let n = importNote {
-                Text(n).foregroundStyle(.secondary)
-            }
-            List(model.entries, id: \.self, selection: $selection) { Text($0).monospaced() }
-                .scrollContentBackground(.hidden)
-                .contentMargins(.vertical, 8, for: .scrollContent)   // last row ends inside the panel, reads as scrollable
-                .overlay { if model.entries.isEmpty { Text("No sites yet").foregroundStyle(.secondary) } }
-                .clipShape(RoundedRectangle(cornerRadius: GlassWindow.radius - margin + 16))
-                .panel()
-                .frame(maxHeight: .infinity)
-            HStack(spacing: 8) {
-                Button { model.push(.add) } label: { Image(systemName: "plus").frame(width: 14, height: 14) }.accessibilityLabel("Add")
-                    .secondaryButton(circle: true).reveal(0.12, x: -12)
-                Button { model.remove(selection); selection = [] } label: { Image(systemName: "minus").frame(width: 14, height: 14) }
-                    .accessibilityLabel("Remove").disabled(selection.isEmpty)
-                    .secondaryButton(circle: true).reveal(0.18, x: -12)
+        let n = model.entries.count
+        VStack(alignment: .leading, spacing: 12) {
+            // header sits in the title-bar row, level with the traffic lights
+            HStack(spacing: 12) {
+                Button { model.back() } label: { Image(systemName: "chevron.left").frame(width: 14, height: 14) }
+                    .secondaryButton(circle: true).controlSize(.large)
+                    .keyboardShortcut(.cancelAction).accessibilityLabel("Back")
+                    .reveal(0.06, x: -12)
+                Text(n == 0 ? "No sites" : n == 1 ? "1 site" : "\(n) sites").font(.headline)
+                    .contentTransition(.numericText(value: Double(n)))
+                    .animation(reduceMotion ? nil : M.roll, value: n)
                 Spacer()
-                Button("Import…") { importing = true }.secondaryButton().reveal(0.18, x: 12)
+                Menu {
+                    Button("Import…") { importing = true }
+                    Divider()
+                    Button("Remove All…", role: .destructive) { confirmClear = true }.disabled(n == 0)
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 14, height: 14).padding(10).glass(nil, circle: true)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("More").disabled(locked).opacity(locked ? 0.45 : 1)
+                .reveal(0.18, x: 12)
             }
-            .controlSize(.large).disabled(locked)
+            .frame(height: 40).padding(.leading, 78).padding(.trailing, margin)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("List type", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
+                    Text("Block these").tag(Mode.blocklist)
+                    Text("Allow only these").tag(Mode.allowlist)
+                }
+                .pickerStyle(.segmented).labelsHidden().disabled(locked)
+                if model.mode == .allowlist {
+                    Text("Everything else is blocked.").font(.callout).foregroundStyle(.secondary).transition(.blurFade)
+                }
+                if locked {
+                    Text("The list is read-only while a block is running.").font(.callout).foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Add a site or *.domain", text: $draft).textFieldStyle(.plain)
+                            .autocorrectionDisabled().onSubmit(submit)
+                            .onChange(of: draft) { old, new in
+                                // a paste (several characters at once) holding more than one entry is added straight away
+                                if new.count - old.count > 1, Self.lines(new).split(separator: "\n").count > 1 { submit() }
+                            }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8).glass(nil)
+                    .disabled(locked).opacity(locked ? 0.45 : 1)
+                    if n > 8 {
+                        Button {
+                            withAnimation(reduceMotion ? M.short : M.soft) { searching.toggle(); if !searching { query = "" } }
+                            searchFocused = searching
+                        } label: { Image(systemName: "magnifyingglass").frame(width: 14, height: 14) }
+                            .secondaryButton(circle: true).accessibilityLabel("Search").transition(.blurFade)
+                    }
+                }
+                if searching && n > 8 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Search sites", text: $query).textFieldStyle(.plain).focused($searchFocused)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8).glass(nil).transition(.blurFade)
+                }
+                if problemsFor == draft && !problems.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(problems.prefix(3).enumerated()), id: \.offset) { _, p in Text(p) }
+                    }
+                    .font(.callout).foregroundStyle(Color.problem).transition(.blurFade)
+                } else if !locked, let note = importNote {
+                    Text(note).font(.callout).foregroundStyle(.secondary).transition(.blurFade)
+                }
+            }
+            .padding(.horizontal, margin)
+            .animation(reduceMotion ? M.short : M.soft, value: model.mode)
+            .animation(reduceMotion ? M.short : M.soft, value: problems.count)
+
+            List(visible, id: \.self, selection: $selection) { e in
+                SiteRow(entry: e, canEdit: !locked) { remove([e]) }
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+            }
+            .listStyle(.plain).scrollContentBackground(.hidden)
+            .contentMargins(.bottom, margin, for: .scrollContent)
+            .padding(.horizontal, margin - 8)
+            .onDeleteCommand { if !locked { remove(selection) } }
+            .contextMenu(forSelectionType: String.self) { items in
+                if !locked && !items.isEmpty { Button("Remove", role: .destructive) { remove(items) } }
+            }
+            .overlay {
+                if n == 0 {
+                    VStack(spacing: 4) {
+                        Text("No sites yet").font(.headline)
+                        Text("Add one above, or import a list.").foregroundStyle(.secondary)
+                    }
+                } else if visible.isEmpty {
+                    Text("No matches").foregroundStyle(.secondary)
+                }
+            }
+            // bottom edge fades so the last row never reads as cut off
+            .mask { VStack(spacing: 0) { Rectangle(); LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 24) } }
+            .frame(maxHeight: .infinity)
         }
+        .confirmationDialog("Remove all \(n) site\(n == 1 ? "" : "s")?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Remove All", role: .destructive) { remove(Set(model.entries)) }
+        } message: { Text("This clears the whole list.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             guard case .success(let url) = result else { return }
             let opened = url.startAccessingSecurityScopedResource(); defer { if opened { url.stopAccessingSecurityScopedResource() } }
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { importNote = "That file could not be read as text."; return }
             let r = EntryReport(text: text)
-            model.add(r.accepted)
-            importNote = "\(r.accepted.count) added, \(r.duplicates) duplicate, \(r.rejected.count) rejected."
+            withAnimation(reduceMotion ? M.short : M.soft) {
+                model.add(r.accepted)
+                importNote = "\(r.accepted.count) added, \(r.duplicates) duplicate, \(r.rejected.count) rejected."
+            }
         }
+    }
+}
+
+private struct SiteRow: View {
+    let entry: String
+    let canEdit: Bool
+    let remove: () -> Void
+    @State private var hover = false
+
+    /// First letter of the registrable domain: drop a wildcard or www prefix.
+    private var letter: String {
+        var s = Substring(entry)
+        if s.hasPrefix("*.") { s = s.dropFirst(2) }
+        if s.hasPrefix("www.") { s = s.dropFirst(4) }
+        return s.first.map { String($0).uppercased() } ?? "?"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(letter).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 22, height: 22).background(Circle().fill(Color.monogram)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(entry)
+                if entry.hasPrefix("*.") { Text("All subdomains").font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 8)
+            if canEdit {
+                Button(action: remove) {
+                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20).contentShape(Circle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Remove \(entry)")
+                .opacity(hover ? 1 : 0).animation(M.snappy, value: hover)
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
     }
 }
 
