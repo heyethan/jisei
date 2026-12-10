@@ -1,0 +1,37 @@
+import SwiftUI
+
+/// JISEI_RENDER_DIR=<dir>: writes layout PNGs of each window in demo state from an offscreen NSHostingView, then exits
+/// before any window opens. Offscreen drawing cannot show live Liquid Glass or materials, so these are layout checks only.
+@MainActor
+enum RenderCheck {
+    static func run(into dir: String) {
+        _ = NSApplication.shared
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        for (dark, name) in [(false, "light"), (true, "dark")] {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+            let idle = AppModel(demo: true, running: false, poll: false); idle.setPreview(running: false)
+            let busy = AppModel(demo: true, poll: false); busy.setPreview(running: true)
+            func save<V: View>(_ v: V, _ file: String, width: CGFloat) {
+                let host = NSHostingView(rootView: v.background(Color(nsColor: .windowBackgroundColor)))
+                host.appearance = appearance
+                host.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+                host.layoutSubtreeIfNeeded()
+                host.frame.size = host.fittingSize
+                host.layoutSubtreeIfNeeded()
+                // never ordered front: an unshown window still gives AppKit controls a backing store
+                let win = NSWindow(contentRect: host.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+                win.appearance = appearance
+                win.contentView = host
+                host.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+                guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(file)-\(name).png"))
+            }
+            save(RootView().environment(idle), "main-idle", width: 620)
+            save(RootView().environment(busy), "timer-running", width: 620)
+            save(BlocklistView().environment(busy).frame(width: 420, height: 460), "blocklist", width: 420)
+            save(ExtendSheet().environment(busy), "extend-sheet", width: 460)
+        }
+    }
+}

@@ -1,0 +1,31 @@
+name: Jisei
+options:
+  bundleIdPrefix: com.ethankd
+  deploymentTarget:
+    macOS: "15.0"
+packages:
+  Jisei:
+    path: .
+targets:
+  Jisei:
+    type: application
+    platform: macOS
+    sources: [Apps/Jisei]
+    dependencies:
+      - package: Jisei
+        product: JiseiClient
+      - package: Jisei
+        product: JiseiShared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ethankd.jisei
+        PRODUCT_NAME: Jisei
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Jisei
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_HARDENED_RUNTIME: NO
