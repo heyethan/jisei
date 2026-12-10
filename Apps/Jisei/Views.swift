@@ -167,7 +167,7 @@ struct MainView: View {
                         .contentTransition(.numericText(value: Double(model.minutes)))
                         .animation(reduceMotion ? nil : M.roll, value: model.minutes)
                     TimelineView(.everyMinute) { ctx in
-                        Text("ends \(fmt12(ctx.date.addingTimeInterval(Double(model.minutes * 60))))").foregroundStyle(.secondary)
+                        Text("ends \(endsText(ctx.date.addingTimeInterval(Double(model.minutes * 60))))").foregroundStyle(.secondary)
                     }
                 }
                 // no `step:` (macOS draws a tick per step); snap to whole stops in the binding instead
@@ -180,8 +180,10 @@ struct MainView: View {
         }
         .padding(margin)
         .background {
+            // fill the whole window (incl. margins + title-bar area); as a padded-content background it stopped
+            // at the content edge and showed a hard top line
             Wash(f: f, hold: Double(hold), intro: intro, breathing: !reduceMotion)
-                .clipShape(RoundedRectangle(cornerRadius: GlassWindow.radius))
+                .padding(-margin).ignoresSafeArea()
         }
         .onAppear {
             f = target
@@ -263,7 +265,7 @@ struct ExtendView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Add \(Duration.label(minutes: minutes))").font(.title3)
                     Spacer()
-                    Text("new end \(fmt12((model.endsAt ?? Date()).addingTimeInterval(Double(minutes * 60))))").foregroundStyle(.secondary)
+                    Text("new end \(endsText((model.endsAt ?? Date()).addingTimeInterval(Double(minutes * 60))))").foregroundStyle(.secondary)
                 }
                 Slider(value: Binding(get: { index }, set: { index = $0.rounded() }),
                        in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Extension")
@@ -356,4 +358,11 @@ struct EmergencyView: View {
             Spacer(minLength: 0)
         }
     }
+}
+
+/// "6:23 pm", "6:23 pm tomorrow", or "6:23 pm Fri" — a 24 h block must not read as today.
+func endsText(_ d: Date, calendar: Calendar = .current) -> String {
+    if calendar.isDateInToday(d) { return fmt12(d, calendar: calendar) }
+    if calendar.isDateInTomorrow(d) { return "\(fmt12(d, calendar: calendar)) tomorrow" }
+    return "\(fmt12(d, calendar: calendar)) \(d.formatted(.dateTime.weekday(.abbreviated)))"
 }

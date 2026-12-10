@@ -113,9 +113,10 @@ struct Jelly: ViewModifier, Animatable {
 
 // MARK: Hold to Start
 
-struct HoldSurface: View, Animatable {
+struct HoldSurface<Label: View>: View, Animatable {
     var progress: CGFloat
     let ns: Namespace.ID
+    @ViewBuilder var label: Label
     var animatableData: CGFloat { get { progress } set { progress = newValue } }
     var body: some View {
         let tint = Color.blue.mix(with: .hold, by: progress)
@@ -126,6 +127,8 @@ struct HoldSurface: View, Animatable {
             }
         }
         .clipShape(Capsule())
+        // the label lives INSIDE the glass: as a sibling the tinted glass washed it out (blue on blue)
+        .overlay { label }
         .glass(tint, morph: ("primary", ns))
     }
 }
@@ -144,16 +147,20 @@ struct HoldPill: View {
     @State private var breathe = 0
     @State private var task: Task<Void, Never>?
     @State private var tracker = JellyTracker()
+    @FocusState private var focused: Bool
 
     var body: some View {
         let amp: Double = rm ? 0 : 1
-        ZStack {
-            HoldSurface(progress: progress, ns: ns)
+        HoldSurface(progress: progress, ns: ns) {
             Text(holding ? "Keep holding…" : "Hold to Start").font(.title3.weight(.semibold)).foregroundStyle(.white)
                 .contentTransition(.opacity).animation(M.short, value: holding)
                 .opacity(labelShown ? 1 : 0).animation(rm ? M.short : M.ease(0.22), value: labelShown)
                 .scaleEffect(labelShown || rm ? 1 : 0.4).animation(M.soft, value: labelShown)
         }
+        // own focus ring: the system one is laid out at the pill's 16 pt pre-formed size and never follows it
+        // shown only for keyboard navigation, like system focus rings (not on every launch)
+        .overlay(Capsule().strokeBorder(Color.accentColor, lineWidth: 2).padding(-4)
+            .opacity(focused && NSApplication.shared.isFullKeyboardAccessEnabled ? 1 : 0))
         .modifier(Jelly(width: formed ? 200 : 16, height: formed ? 52 : 16, tracker: tracker, enabled: !rm))
         .keyframeAnimator(initialValue: 0.0, trigger: breathe) { c, y in c.offset(y: y * amp) } keyframes: { _ in
             KeyframeTrack { CubicKeyframe(2.5, duration: 0.2); CubicKeyframe(0, duration: 0.25) }   // breathe
@@ -168,6 +175,8 @@ struct HoldPill: View {
             }
             .onEnded { _ in dragCancelled = false; end() })
         .focusable(enabled)
+        .focusEffectDisabled()
+        .focused($focused)
         .onKeyPress(keys: [.return, .space], phases: [.down, .up]) { p in
             if p.phase == .down { begin() } else if p.phase == .up { end() }
             return .handled
@@ -258,7 +267,8 @@ struct Wash: View, Animatable {
             let b = breathing ? 1 + sin(ctx.date.timeIntervalSinceReferenceDate * 0.5) * 0.015 : 1
             LinearGradient(colors: [deep, mid, light, .clear], startPoint: .bottom, endPoint: .top)
                 .blur(radius: 36)
-                .scaleEffect(y: (0.62 + 0.43 * min(max(f, 0), 1.2)) * b, anchor: .bottom)
+                // max ~0.85 of the window: the wash fades out before the title-bar strip (at 1.05 it hit that edge)
+                .scaleEffect(y: (0.5 + 0.35 * min(max(f, 0), 1.2)) * b, anchor: .bottom)
                 // ponytail: cap 0.95 -> 0.6 and fade the bottom 28% so footer text keeps its contrast (not measured)
                 .opacity((0.4 + 0.55 * min(max(f, 0), 1)) * 0.6 * intro)
                 .mask(LinearGradient(stops: [.init(color: .black.opacity(0.15), location: 0), .init(color: .black, location: 0.28), .init(color: .black, location: 1)],

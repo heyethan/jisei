@@ -100,6 +100,10 @@ final class AppModel {
             case "emergency": stack = [.emergency]
             default: break
             }
+            // demo-only: preset the duration (minutes) to see the slider wash at a given value
+            if let m = ProcessInfo.processInfo.environment["JISEI_DEMO_MINUTES"].flatMap(Int.init) {
+                stopIndex = Double(Duration.index(ofMinutes: m))
+            }
         } else {
             let c = JiseiClient()
             transport = { try c.send($0) }
