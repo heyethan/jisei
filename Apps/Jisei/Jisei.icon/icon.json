@@ -1,0 +1,27 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.16078,0.16078,0.17647,1.00000"
+  },
+  "groups": [
+    {
+      "name": "Figure",
+      "layers": [
+        {
+          "name": "arm-over",
+          "image-name": "arm-over.svg",
+          "glass": true
+        },
+        {
+          "name": "head",
+          "image-name": "head.svg",
+          "glass": true
+        },
+        {
+          "name": "arm-under",
+          "image-name": "arm-under.svg",
+          "glass": true
+        }
+      ]
+    }
+  ]
+}
