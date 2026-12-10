@@ -32,13 +32,12 @@ extension View {
 }
 
 /// Window height per screen; the window is content-sized, so changing it resizes the window.
-private func height(_ s: Screen) -> CGFloat {
+/// nil = fit the content (add/extend/emergency: fixed heights left empty bands; emergency also grows per step).
+private func height(_ s: Screen) -> CGFloat? {
     switch s {
     case .home, .running: 320
     case .blocklist: 460
-    case .add: 380
-    case .extend: 340
-    case .emergency: 380
+    case .add, .extend, .emergency: nil
     }
 }
 
@@ -73,6 +72,7 @@ struct RootView: View {
             .transition(transition)
         }
         .frame(width: 400, height: height(screen))
+        .fixedSize(horizontal: false, vertical: height(screen) == nil)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth, value: screen)
         // the block ended under an extend screen: nothing left to extend
         .onChange(of: model.isRunning) { if !model.isRunning && model.stack.last == .extend { model.goHome() } }
@@ -218,13 +218,14 @@ struct AddView: View {
             Text("One domain per line.").foregroundStyle(.secondary)
             TextEditor(text: $text).font(.body.monospaced()).scrollContentBackground(.hidden)
                 .frame(height: 110).padding(8).panel()
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(report.rejected.prefix(3).enumerated()), id: \.offset) { _, r in
-                    Label("\(r.text.prefix(40)): \(r.reason)", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+            if !report.rejected.isEmpty {   // only takes space when there is something to say
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(report.rejected.prefix(3).enumerated()), id: \.offset) { _, r in
+                        Label("\(r.text.prefix(40)): \(r.reason)", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(minHeight: 20, alignment: .topLeading)
-            Spacer(minLength: 0)
             HStack {
                 Spacer()
                 Button("Add") { onAdd(report.accepted); model.back() }
@@ -291,6 +292,7 @@ struct BlocklistView: View {
             }
             List(model.entries, id: \.self, selection: $selection) { Text($0).monospaced() }
                 .scrollContentBackground(.hidden)
+                .contentMargins(.vertical, 8, for: .scrollContent)   // last row ends inside the panel, reads as scrollable
                 .overlay { if model.entries.isEmpty { Text("No sites yet").foregroundStyle(.secondary) } }
                 .clipShape(RoundedRectangle(cornerRadius: GlassWindow.radius - margin + 16))
                 .panel()

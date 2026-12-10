@@ -92,6 +92,14 @@ final class AppModel {
             store = nil
             listName = "Deep work"
             entries = d.entries; mode = .blocklist; options = Options()
+            // demo-only: open straight into a screen (JISEI_DEMO_SCREEN=blocklist|add|extend|emergency) for screenshots
+            switch ProcessInfo.processInfo.environment["JISEI_DEMO_SCREEN"] {
+            case "blocklist": stack = [.blocklist]
+            case "add": stack = [.blocklist, .add]
+            case "extend": stack = [.extend]
+            case "emergency": stack = [.emergency]
+            default: break
+            }
         } else {
             let c = JiseiClient()
             transport = { try c.send($0) }
