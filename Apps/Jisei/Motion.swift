@@ -235,6 +235,10 @@ struct HoldPill: View {
             if rm { formed = true; withAnimation(M.short) { labelShown = true }; return }
             withAnimation(M.drop) { formed = true }
             Task { try? await Task.sleep(for: .seconds(0.2)); labelShown = true }
+            // demo-only: freeze mid-hold for screenshots (JISEI_DEMO_HOLD=0.0…0.99); no timer, no start
+            if model.isDemo, let h = ProcessInfo.processInfo.environment["JISEI_DEMO_HOLD"].flatMap(Double.init) {
+                holding = true; stage = min(Self.messages.count - 1, Int(h * Double(Self.messages.count))); progress = h
+            }
         }
     }
 
