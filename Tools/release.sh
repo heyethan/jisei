@@ -26,5 +26,7 @@ awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md
 
 git tag -a "v$v" -m "Jisei $v"
 git push origin "v$v"
-gh release create "v$v" "$out/Jisei-$v.zip" --title "Jisei $v" --notes-file "$out/notes.md" --latest
+# --repo: with an `upstream` remote, gh would otherwise target SelfControl
+repo=$(git remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')
+gh release create "v$v" "$out/Jisei-$v.zip" --repo "$repo" --title "Jisei $v" --notes-file "$out/notes.md" --latest
 echo "released v$v"
