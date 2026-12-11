@@ -35,7 +35,7 @@ struct GlassGroup<Content: View>: View {
 private func height(_ s: Screen) -> CGFloat? {
     switch s {
     case .home: 287     // fit content (tick ruler + one-line footer): 24 pt top and bottom (QA 2026-12-10)
-    case .running: 363  // self-hold figure + digits (2026-12-10)
+    case .running: 344  // self-hold figure + digits, no progress bar (2026-12-11)
     case .blocklist: 460
     case .add, .extend, .emergency: nil
     }
@@ -241,7 +241,7 @@ struct TimerView: View {
             // the self-hold figure is the timer (Ethan 2026-12-10): arms drain as the block runs; smaller digits under it
             VStack(spacing: 8) {
                 // the mark's crop has ~8.6 pt of air above the head at this size; trim it so the visual top sits on 24 pt
-                HeldFigure(left: model.left, height: 132).padding(.top, -8.6).reveal(0.04)
+                HeldFigure(left: model.left, heat: model.heat, height: 132).padding(.top, -8.6).reveal(0.04)
                 Text(Duration.clock(model.remaining))
                     .font(.system(size: 44, weight: .thin).monospacedDigit())
                     .contentTransition(.numericText(countsDown: true))
@@ -250,7 +250,6 @@ struct TimerView: View {
             }
             // fixedSize: the group is as wide as the button row; the bar (maxWidth) then matches it exactly
             VStack(spacing: 16) {
-                BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(maxWidth: .infinity).frame(height: 3)
                 HStack(spacing: 12) {
                     Button("Add to Blocklist") { model.push(.add) }.secondaryButton(morph: ("primary", ns)).reveal(0.12, x: -12)
                     Button("Extend Block Timer") { model.push(.extend) }.secondaryButton(morph: ("extend", ns)).reveal(0.18, x: 12)
@@ -263,7 +262,7 @@ struct TimerView: View {
             Footer(buttonTitle: "View Blocklist") { model.push(.blocklist) }
         }
         .padding(margin)
-        .background { RedWash(left: model.left).padding(-margin).ignoresSafeArea() }
+        .background { RedWash(left: model.left, heat: model.heat).padding(-margin).ignoresSafeArea() }
     }
 }
 
@@ -658,7 +657,7 @@ private struct SiteRow: View {
         .background {
             Group {
             Capsule().fill(Color.primary.opacity(selected ? 0.12 : hover ? 0.06 : 0)).animation(M.snappy, value: hover)
-            Capsule().fill(Ramp.at(0.19).light.opacity(0.4 * flash))   // added just now: red flash fades over 0.6 s
+            Capsule().fill(Color(hex: 0xF87171).opacity(0.4 * flash))   // added just now: red flash fades over 0.6 s
             }.padding(.horizontal, -8)
         }
         // (the highlight capsules above bleed 8 pt past the row so the monogram sits on the field's left edge)

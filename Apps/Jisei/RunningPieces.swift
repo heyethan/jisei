@@ -6,6 +6,8 @@ import JiseiShared
 
 extension AppModel {
     /// Share of the block still to run, 0...1.
+    /// Ramp position of the time left: the block cools toward blue as it ends.
+    var heat: Double { Ramp.fraction(minutes: remaining / 60) }
     var left: Double { blockTotal > 0 ? min(max(remaining / blockTotal, 0), 1) : 1 }
     var siteCount: String { let n = shownEntries.count; return mode == .allowlist ? "\(n) allowed" : n == 0 ? "No sites" : "\(n) site\(n == 1 ? "" : "s")" }
 }
@@ -63,6 +65,7 @@ struct MonogramStack: View {
 /// The self-hold figure as the timer: red arms drain from the top as the block runs; a faint ghost keeps the shape.
 struct HeldFigure: View {
     let left: Double
+    var heat: Double = 1
     var height: CGFloat = 150
     @Environment(\.accessibilityReduceMotion) private var rm
     var body: some View {
@@ -72,18 +75,19 @@ struct HeldFigure: View {
         ZStack {
             TimelineView(.animation(paused: rm)) { ctx in
                 let b = rm ? 0 : sin(ctx.date.timeIntervalSinceReferenceDate * 0.7)
-                Ellipse().fill(RadialGradient(colors: [Color(hex: 0xE11D48).opacity(0.32), .clear], center: .center, startRadius: 0, endRadius: h * 0.53))
+                Ellipse().fill(RadialGradient(colors: [Ramp.at(heat).mid.opacity(0.32), .clear], center: .center, startRadius: 0, endRadius: h * 0.53))
                     .frame(width: h * 1.27, height: h * 0.66).blur(radius: 12)
                     .opacity(0.6 + 0.2 * b).scaleEffect(1 + 0.05 * b).offset(y: h * 0.28)
             }
             Mark(part: .arms).fill(Color.primary.opacity(0.12)).frame(width: w, height: h)
             Mark(part: .arms)
-                .fill(LinearGradient(stops: [.init(color: Color(hex: 0xFDA4AF), location: 0), .init(color: Color(hex: 0xE11D48), location: 0.35),
-                                             .init(color: Color(hex: 0xB91C1C), location: 0.75), .init(color: Color(hex: 0x7F1D1D), location: 1)],
+                .fill(LinearGradient(stops: [.init(color: Ramp.at(heat).light, location: 0), .init(color: Ramp.at(heat).mid, location: 0.4),
+                                             .init(color: Ramp.at(heat).deep, location: 1)],
                                      startPoint: UnitPoint(x: 8 / 76, y: 7 / 84), endPoint: UnitPoint(x: 58 / 76, y: 1)))
                 .frame(width: w, height: h)
                 .mask(alignment: .bottom) { Rectangle().frame(width: w, height: h * (1 - cut)).frame(width: w, height: h, alignment: .bottom) }
                 .animation(rm ? nil : .linear(duration: 1), value: left)
+                .animation(rm ? nil : .linear(duration: 1), value: heat)
             Mark(part: .head).fill(Color.ink).frame(width: w, height: h)
         }
         .frame(width: w, height: h)
@@ -94,25 +98,26 @@ struct HeldFigure: View {
 /// Window-filling red wash from the bottom; its height follows the share of the block still to run.
 struct RedWash: View {
     let left: Double
+    var heat: Double = 1
     @Environment(\.accessibilityReduceMotion) private var rm
     @State private var intro = 0.0
     var body: some View {
         GeometryReader { g in
-            LinearGradient(colors: [Color(hex: 0xFB7185).opacity(0), Color(hex: 0xE11D48).opacity(0.4), Color(hex: 0xB91C1C).opacity(0.6), Color(hex: 0x7F1D1D).opacity(0.8)],
+            let c = Ramp.at(heat)
+            LinearGradient(colors: [c.light.opacity(0), c.mid.opacity(0.4), c.deep.opacity(0.6), c.deep.opacity(0.8)],
                            startPoint: .top, endPoint: .bottom)
                 .frame(height: g.size.height * 0.75 * left * intro).frame(maxHeight: .infinity, alignment: .bottom)
                 .animation(rm ? nil : .linear(duration: 1), value: left)
+                .animation(rm ? nil : .linear(duration: 1), value: heat)
         }
         .allowsHitTesting(false).accessibilityHidden(true)
         .onAppear { withAnimation(rm ? M.short : M.dial.delay(0.1)) { intro = 1 } }
     }
 }
 
-/// Duration control: one tick per duration stop. Lit ticks run a full spectrum by position, cool blue (short)
-/// through cyan, green, yellow and orange to warning red (24 h) (Ethan 2026-12-11). Drag or click.
+/// Duration control: one tick per duration stop. Lit ticks follow the thermal ramp by position, cold blue (short)
+/// through cyan, amber and orange to warning red (24 h) (Ethan 2026-12-11). Drag or click.
 struct TickRuler: View {
-    /// Hue 0.62 (blue) down to 0 (red) across the ruler.
-    static func spectrum(_ f: Double) -> Color { Color(hue: 0.62 * (1 - f), saturation: 0.78, brightness: 0.96) }
     @Binding var index: Double
     let count: Int
     @Environment(\.accessibilityReduceMotion) private var rm
@@ -123,9 +128,9 @@ struct TickRuler: View {
                 ForEach(0..<count, id: \.self) { i in
                     let f = Double(i) / Double(max(1, count - 1)), on = i <= sel, cur = i == sel
                     Capsule()
-                        .fill(on ? Self.spectrum(f) : Color.primary.opacity(0.18))
+                        .fill(on ? Ramp.at(f).mid : Color.primary.opacity(0.18))
                         .frame(width: cur ? 3 : 2, height: cur ? 30 : (i % 4 == 0 ? 18 : 11))
-                        .shadow(color: cur ? Self.spectrum(f).opacity(0.7) : .clear, radius: 6)
+                        .shadow(color: cur ? Ramp.at(f).mid.opacity(0.7) : .clear, radius: 6)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .animation(rm ? nil : M.snappy.delay(Double(abs(i - sel)) * 0.004), value: sel)
                 }

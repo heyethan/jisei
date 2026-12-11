@@ -407,21 +407,28 @@ struct HoldPill: View {
 // MARK: Thermal-dial wash behind the home content
 
 enum Ramp {
-    // (position, deep, light); mid is their average. Positions are slider-index fractions (65 stops): 1 h = 0.19, 4 h = 0.375.
-    // Soft rose (short) -> red (1 h) -> crimson (4 h) -> oxblood (24 h).
-    private static let stops: [(f: Double, deep: Color, light: Color)] = [
-        (0, Color(hex: 0xE11D48), Color(hex: 0xFDA4AF)),
-        (0.19, Color(hex: 0xDC2626), Color(hex: 0xF87171)),
-        (0.375, Color(hex: 0x9F1239), Color(hex: 0xE11D48)),
-        (1, Color(hex: 0x450A0A), Color(hex: 0x7F1D1D)),
+    // Thermal palette (Ethan's dial, 2026-12-11): cold blue -> cyan -> amber -> orange -> warning red, no green.
+    // Positions are ruler fractions (0 = 1 min, 1 = 24 h); deep/mid/light are the dial's c1/c2/c3.
+    private static let stops: [(f: Double, deep: Color, mid: Color, light: Color)] = [
+        (0,     Color(hex: 0x1D4ED8), Color(hex: 0x3B82F6), Color(hex: 0xBFDBFE)),
+        (0.215, Color(hex: 0x0E7490), Color(hex: 0x22D3EE), Color(hex: 0xA5F3FC)),
+        (0.392, Color(hex: 0xC2410C), Color(hex: 0xF59E0B), Color(hex: 0xFDE68A)),
+        (0.595, Color(hex: 0xE01E0B), Color(hex: 0xFF6410), Color(hex: 0xFFC24A)),
+        (1,     Color(hex: 0xB3071F), Color(hex: 0xFF3D1A), Color(hex: 0xFFB347)),
     ]
     static func at(_ f: Double) -> (deep: Color, mid: Color, light: Color) {
         let f = min(max(f, 0), 1)
         let i = stops.lastIndex { $0.f <= f } ?? 0
         let a = stops[i], b = stops[min(i + 1, stops.count - 1)]
         let t = b.f > a.f ? (f - a.f) / (b.f - a.f) : 0
-        let deep = a.deep.mix(with: b.deep, by: t), light = a.light.mix(with: b.light, by: t)
-        return (deep, deep.mix(with: light, by: 0.5), light)
+        return (a.deep.mix(with: b.deep, by: t), a.mid.mix(with: b.mid, by: t), a.light.mix(with: b.light, by: t))
+    }
+    /// Ruler fraction for a number of minutes, interpolated between duration stops.
+    static func fraction(minutes m: Double) -> Double {
+        let s = Duration.stops, n = Double(s.count - 1)
+        guard m > Double(s[0]) else { return 0 }
+        guard let i = s.lastIndex(where: { Double($0) <= m }), i < s.count - 1 else { return 1 }
+        return (Double(i) + (m - Double(s[i])) / Double(s[i + 1] - s[i])) / n
     }
 }
 
