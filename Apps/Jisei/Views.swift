@@ -421,6 +421,7 @@ struct BlocklistView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection = Set<String>()
+    @State private var anchor: String?    // last plain or ⌘ click; ⇧-click selects the range from here
     @State private var importing = false
     @State private var confirmClear = false
     @State private var importNote: String?
@@ -463,6 +464,19 @@ struct BlocklistView: View {
     private func remove(_ gone: Set<String>) {
         withAnimation(reduceMotion ? M.short : M.soft) { model.remove(gone) }
         selection.subtract(gone)
+    }
+
+    /// Finder-style: click selects one, ⌘-click toggles, ⇧-click selects the range from the last click.
+    private func select(_ e: String) {
+        let mods = NSEvent.modifierFlags
+        if mods.contains(.shift), let a = anchor, let i = visible.firstIndex(of: a), let j = visible.firstIndex(of: e) {
+            selection.formUnion(visible[min(i, j)...max(i, j)])
+        } else if mods.contains(.command) {
+            if selection.contains(e) { selection.remove(e) } else { selection.insert(e) }
+            anchor = e
+        } else {
+            selection = [e]; anchor = e
+        }
     }
 
     var body: some View {
@@ -541,7 +555,7 @@ struct BlocklistView: View {
                 LazyVStack(spacing: 2) {
                     ForEach(visible, id: \.self) { e in
                         SiteRow(entry: e, canEdit: !locked, fresh: fresh.contains(e), selected: selection.contains(e)) { remove([e]) }
-                            .onTapGesture { selection = [e] }
+                            .onTapGesture { select(e) }
                             .contextMenu { if !locked { Button("Remove", role: .destructive) { remove(selection.contains(e) ? selection : [e]) } } }
                     }
                 }
