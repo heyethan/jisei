@@ -19,6 +19,10 @@ First release.
 - SwiftUI app for macOS 26 with Liquid Glass: hold-to-start pill, tick-ruler duration control with presets, blocklist
   with multi-select, quick add and import, extend and add screens, and a running screen where the self-hold figure
   drains as the block runs.
+- Thermal colour system: durations run cold blue → cyan → amber → orange → red on the ruler, presets and home wash;
+  during a block the figure and wash cool toward blue as time runs out.
+- Settings (⌘,) with a Dock icon picker: Automatic, Graphite, Dark, Tinted, Tinted Dark, Clear, Clear Dark.
+- While a block runs, the app and menu-bar panel show the sites the helper is actually blocking.
 - Menu-bar mark while a block runs, with a countdown and blocked-sites panel.
 - Notifications when a block starts and ends, from a background agent, even with the app closed.
 - Jisei brand: self-hold mark, Liquid Glass app icon, wordmark and brand guide.
