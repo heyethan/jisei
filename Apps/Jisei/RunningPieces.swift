@@ -108,8 +108,11 @@ struct RedWash: View {
     }
 }
 
-/// Duration control: one tick per duration stop; ticks up to the choice light along the red ramp. Drag or click.
+/// Duration control: one tick per duration stop. Lit ticks run a full spectrum by position, cool blue (short)
+/// through cyan, green, yellow and orange to warning red (24 h) (Ethan 2026-12-11). Drag or click.
 struct TickRuler: View {
+    /// Hue 0.62 (blue) down to 0 (red) across the ruler.
+    static func spectrum(_ f: Double) -> Color { Color(hue: 0.62 * (1 - f), saturation: 0.78, brightness: 0.96) }
     @Binding var index: Double
     let count: Int
     @Environment(\.accessibilityReduceMotion) private var rm
@@ -120,9 +123,9 @@ struct TickRuler: View {
                 ForEach(0..<count, id: \.self) { i in
                     let f = Double(i) / Double(max(1, count - 1)), on = i <= sel, cur = i == sel
                     Capsule()
-                        .fill(on ? Ramp.at(f).mid : Color.primary.opacity(0.18))
+                        .fill(on ? Self.spectrum(f) : Color.primary.opacity(0.18))
                         .frame(width: cur ? 3 : 2, height: cur ? 30 : (i % 4 == 0 ? 18 : 11))
-                        .shadow(color: cur ? Ramp.at(f).mid.opacity(0.7) : .clear, radius: 6)
+                        .shadow(color: cur ? Self.spectrum(f).opacity(0.7) : .clear, radius: 6)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .animation(rm ? nil : M.snappy.delay(Double(abs(i - sel)) * 0.004), value: sel)
                 }
