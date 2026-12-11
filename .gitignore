@@ -10,3 +10,6 @@ xcuserdata/
 # never commit personal lists or captures
 *.selfcontrol
 private-domains*.txt
+
+# local dev notes, never published
+HANDOFF.md
