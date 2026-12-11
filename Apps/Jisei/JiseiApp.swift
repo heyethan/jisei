@@ -10,6 +10,7 @@ struct JiseiApp: App {
         if let dir = env["JISEI_RENDER_DIR"] { RenderCheck.run(into: dir); exit(0) }
         if CommandLine.arguments.contains("--agent") { MainActor.assumeIsolated { Agent.run() } }   // headless, never returns
         MainActor.assumeIsolated { Agent.installIfNeeded() }
+        DispatchQueue.main.async { IconStyle.applySaved() }   // after NSApp exists
         _model = State(initialValue: AppModel(demo: env["JISEI_DEMO"] == "1", running: env["JISEI_DEMO_STATE"] != "idle"))
     }
 
@@ -29,6 +30,7 @@ struct JiseiApp: App {
             Image(nsImage: Self.mark)   // mark only (Ethan 2026-12-10); the countdown lives in the panel
         }
         .menuBarExtraStyle(.window)
+        Settings { SettingsView() }   // ⌘, : Dock icon style
     }
 
     /// The brand symbol as a template image, so the menu bar tints it for light/dark and the selected state.

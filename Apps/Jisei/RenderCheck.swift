@@ -37,6 +37,7 @@ enum RenderCheck {
             screen(idle, [.blocklist], "blocklist"); screen(busy, [.blocklist], "blocklist-running")
             screen(idle, [.blocklist, .add], "add"); screen(busy, [.extend], "extend"); screen(busy, [.emergency], "emergency")
             save(MenuBarPanel().environment(busy), "menubar-panel", width: 280)
+            save(SettingsView(), "settings", width: 480)
         }
     }
 }
