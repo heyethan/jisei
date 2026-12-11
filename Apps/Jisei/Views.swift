@@ -35,7 +35,7 @@ struct GlassGroup<Content: View>: View {
 private func height(_ s: Screen) -> CGFloat? {
     switch s {
     case .home: 287     // fit content (tick ruler + one-line footer): 24 pt top and bottom (QA 2026-12-10)
-    case .running: RunningVariant.current?.height ?? 363  // self-hold figure + digits (2026-12-10)
+    case .running: 363  // self-hold figure + digits (2026-12-10)
     case .blocklist: 460
     case .add, .extend, .emergency: nil
     }
@@ -237,9 +237,6 @@ struct TimerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        if let v = RunningVariant.current { v.screen(ns: ns) } else { classic }
-    }
-    private var classic: some View {
         VStack(spacing: 24) {
             // the self-hold figure is the timer (Ethan 2026-12-10): arms drain as the block runs; smaller digits under it
             VStack(spacing: 8) {
