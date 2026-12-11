@@ -8,6 +8,8 @@ struct JiseiApp: App {
     init() {
         let env = ProcessInfo.processInfo.environment
         if let dir = env["JISEI_RENDER_DIR"] { RenderCheck.run(into: dir); exit(0) }
+        if CommandLine.arguments.contains("--agent") { MainActor.assumeIsolated { Agent.run() } }   // headless, never returns
+        MainActor.assumeIsolated { Agent.installIfNeeded() }
         _model = State(initialValue: AppModel(demo: env["JISEI_DEMO"] == "1", running: env["JISEI_DEMO_STATE"] != "idle"))
     }
 
@@ -59,7 +61,7 @@ struct MenuBarPanel: View {
                 .reveal(0, x: -12)
             if let end = model.endsAt { Text("ends \(endsText(end))").foregroundStyle(Color.quiet).reveal(0.06, x: -12) }
             BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(height: 3).reveal(0.1)
-            Text(model.mode == .allowlist ? "Only these are allowed" : "\(model.entries.count) sites blocked")
+            Text(model.mode == .allowlist ? "Only these are allowed" : "\(model.entries.count) site\(model.entries.count == 1 ? "" : "s") blocked")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4).reveal(0.12, x: -12)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
