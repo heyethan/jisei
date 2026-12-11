@@ -34,8 +34,8 @@ struct GlassGroup<Content: View>: View {
 /// nil = fit the content (add/extend/emergency: fixed heights left empty bands; emergency also grows per step).
 private func height(_ s: Screen) -> CGFloat? {
     switch s {
-    case .home: 290
-    case .running: 352
+    case .home: 287     // fit content (tick ruler + one-line footer): 24 pt top and bottom (QA 2026-12-10)
+    case .running: RunningVariant.current?.height ?? 363  // self-hold figure + digits (2026-12-10)
     case .blocklist: 460
     case .add, .extend, .emergency: nil
     }
@@ -84,7 +84,9 @@ struct RootView: View {
 
 /// Whole-window glass: NSGlassEffectView on macOS 26, behind-window blur before; clears the window's own opaque fill.
 struct GlassWindow: NSViewRepresentable {
-    static let radius: CGFloat = 26
+    // Must equal the system window corner (measured 2026-12-10, macOS 26, hidden title bar: 31 px at 2x = 16 pt).
+    // A larger value leaves a band between the window edge and the glass edge: the "double corner".
+    static let radius: CGFloat = 16
 
     func makeNSView(context: Context) -> NSView {
         if #available(macOS 26, *) {
@@ -104,10 +106,10 @@ struct GlassWindow: NSViewRepresentable {
     }
 }
 
-/// Grouped content sits on a glass panel, concentric with the window (window radius minus padding).
+/// Grouped content sits on a glass panel with an 18 pt corner.
 extension View {
     @ViewBuilder func panel() -> some View {
-        let r = GlassWindow.radius - margin + 16   // 18
+        let r: CGFloat = 18   // panel corner; unchanged look (was derived from the old 26 pt window radius)
         if #available(macOS 26, *) { glassEffect(.regular, in: .rect(cornerRadius: r)) }
         else { background(.thinMaterial, in: RoundedRectangle(cornerRadius: r)) }
     }
@@ -131,6 +133,8 @@ struct ScreenHeader<Title: View, Trailing: View>: View {
             trailing
         }
         .frame(height: Self.height).padding(.leading, 78).padding(.trailing, margin)
+        // macOS 26 traffic lights sit at y = 15.75 pt (measured 2026-12-10), not the bar's 14 pt centre; visual nudge only
+        .offset(y: 2)
     }
 }
 
@@ -145,9 +149,10 @@ struct SubScreen<Content: View>: View {
                 .padding(.top, 16).padding([.horizontal, .bottom], margin)
         }
         .ignoresSafeArea(.container, edges: .top)
-        // ponytail: the header moved into the 28 pt title bar, but the content-sized window still reserves that
-        // inset, which showed up as an empty band at the bottom; reclaim it. Re-measure if the title bar height changes.
-        .padding(.bottom, -28)
+        // ponytail: the header moved into the title bar, but the content-sized window still reserves that inset,
+        // which showed up as an empty band at the bottom; reclaim it. macOS 26 title bar = 32 pt (window 322 pt for
+        // 290 pt of content, measured 2026-12-10). Re-measure if the title bar height changes.
+        .padding(.bottom, -32)
     }
 }
 
@@ -156,8 +161,11 @@ struct Footer: View {
     let buttonTitle: String
     let action: () -> Void
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(model.summary).foregroundStyle(Color.quiet).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .center, spacing: 10) {
+            // monogram stack + count replaces the text summary (Ethan 2026-12-10)
+            if !model.entries.isEmpty { MonogramStack(entries: model.entries) }
+            Text(model.siteCount).foregroundStyle(Color.quiet).lineLimit(1)
+                .accessibilityLabel(model.summary)
             Spacer(minLength: 12)
             Button(buttonTitle, action: action).secondaryButton().controlSize(.large).reveal(0.18, x: 12)
         }
@@ -202,10 +210,8 @@ struct MainView: View {
                             .animation(M.snappy, value: on)
                     }
                 }
-                // no `step:` (macOS draws a tick per step); snap to whole stops in the binding instead
-                Slider(value: Binding(get: { model.stopIndex }, set: { model.stopIndex = $0.rounded() }),
-                       in: 0...Double(Duration.stops.count - 1)).accessibilityLabel("Block duration")
-                    .tint(Ramp.at(target).mid)
+                // tick ruler replaces the slider (Ethan 2026-12-10); one tick per duration stop
+                TickRuler(index: $model.stopIndex, count: Duration.stops.count)
                     .onChange(of: model.stopIndex) { haptic(.alignment) }
             }
             Notes()
@@ -231,18 +237,22 @@ struct TimerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+        if let v = RunningVariant.current { v.screen(ns: ns) } else { classic }
+    }
+    private var classic: some View {
         VStack(spacing: 24) {
-            VStack(spacing: 16) {
-                Image(systemName: Glyph.timer).font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+            // the self-hold figure is the timer (Ethan 2026-12-10): arms drain as the block runs; smaller digits under it
+            VStack(spacing: 8) {
+                // the mark's crop has ~8.6 pt of air above the head at this size; trim it so the visual top sits on 24 pt
+                HeldFigure(left: model.left, height: 132).padding(.top, -8.6).reveal(0.04)
                 Text(Duration.clock(model.remaining))
-                    .font(.system(size: 72, weight: .thin).monospacedDigit())
+                    .font(.system(size: 44, weight: .thin).monospacedDigit())
                     .contentTransition(.numericText(countsDown: true))
                     .animation(reduceMotion ? nil : .snappy, value: Int(model.remaining.rounded(.up)))
                     .accessibilityLabel("Time left \(Duration.label(minutes: max(1, Int(model.remaining / 60))))")
             }
             // fixedSize: the group is as wide as the button row; the bar (maxWidth) then matches it exactly
             VStack(spacing: 16) {
-                if let end = model.endsAt { Text("ends \(endsText(end))").foregroundStyle(Color.quiet) }
                 BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(maxWidth: .infinity).frame(height: 3)
                 HStack(spacing: 12) {
                     Button("Add to Blocklist") { model.push(.add) }.secondaryButton(morph: ("primary", ns)).reveal(0.12, x: -12)
@@ -256,6 +266,7 @@ struct TimerView: View {
             Footer(buttonTitle: "View Blocklist") { model.push(.blocklist) }
         }
         .padding(margin)
+        .background { RedWash(left: model.left).padding(-margin).ignoresSafeArea() }
     }
 }
 
@@ -404,8 +415,8 @@ struct ExtendView: View {
     }
 }
 
-private extension Color {
-    /// Neutral graphite monogram fill; white letter holds >= 4.5:1 in both appearances.
+extension Color {
+    /// Neutral graphite monogram fill (blocklist rows, menu-bar panel); white letter holds >= 4.5:1 in both appearances.
     static let monogram = adaptive(light: 0x6B6B70, dark: 0x58585C)
 }
 
@@ -613,12 +624,7 @@ private struct SiteRow: View {
     @State private var flash = 0.0
 
     /// First letter of the registrable domain: drop a wildcard or www prefix.
-    private var letter: String {
-        var s = Substring(entry)
-        if s.hasPrefix("*.") { s = s.dropFirst(2) }
-        if s.hasPrefix("www.") { s = s.dropFirst(4) }
-        return s.first.map { String($0).uppercased() } ?? "?"
-    }
+    private var letter: String { monogram(entry) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -702,6 +708,14 @@ struct EmergencyView: View {
 }
 
 /// "6:23 pm", "6:23 pm tomorrow", or "6:23 pm Fri" — a 24 h block must not read as today.
+/// First letter of the registrable domain: drop a wildcard or www prefix. Blocklist rows and the menu-bar panel.
+func monogram(_ entry: String) -> String {
+    var s = Substring(entry)
+    if s.hasPrefix("*.") { s = s.dropFirst(2) }
+    if s.hasPrefix("www.") { s = s.dropFirst(4) }
+    return s.first.map { String($0).uppercased() } ?? "?"
+}
+
 func endsText(_ d: Date, calendar: Calendar = .current) -> String {
     if calendar.isDateInToday(d) { return fmt12(d, calendar: calendar) }
     if calendar.isDateInTomorrow(d) { return "\(fmt12(d, calendar: calendar)) tomorrow" }

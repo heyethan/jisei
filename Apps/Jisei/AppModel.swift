@@ -155,7 +155,7 @@ final class AppModel {
         isRunning = active
         remaining = active ? (r.remainingSeconds ?? 0) : 0
         endsAt = active ? Date().addingTimeInterval(remaining) : nil
-        if !active { blockTotal = 0 } else if blockTotal == 0 { blockTotal = remaining }
+        if !active { blockTotal = 0 } else if blockTotal == 0 { blockTotal = isDemo ? remaining / (ProcessInfo.processInfo.environment["JISEI_DEMO_LEFT"].flatMap(Double.init) ?? 0.65) : remaining }   // demo: ~35% already elapsed
         warnings = r.warnings
         emergencyReady = r.emergencyReadyInSeconds
         return r

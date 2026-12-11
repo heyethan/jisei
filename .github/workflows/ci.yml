@@ -1,5 +1,7 @@
 name: ci
-on: [push, pull_request]
+# Paused 2026-12-10 (Ethan): manual runs only until the v0.1 closeout makes the repo public;
+# restore `on: [push, pull_request]` then. Local pre-commit runs the leak guard meanwhile.
+on: workflow_dispatch
 jobs:
   test:
     runs-on: macos-15

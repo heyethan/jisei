@@ -137,7 +137,7 @@ extension View {
 // MARK: Glass button with tactile press
 
 struct GlassButtonStyle: ButtonStyle {
-    var prominent = false, circle = false, compact = false   // compact: 28 pt circle for title-bar buttons
+    var prominent = false, circle = false, compact = false   // compact: 24 pt circle for title-bar buttons (fits the 28 pt bar with air)
     var tint: Color = .ink
     var onTint: Color = .inkText
     var morph: (String, Namespace.ID)?
@@ -156,8 +156,8 @@ struct GlassButtonStyle: ButtonStyle {
             let big = size == .large || size == .extraLarge
             let pressed = configuration.isPressed
             let shape = s.circle ? AnyShape(Circle()) : AnyShape(Capsule())
-            let hx: CGFloat = s.circle ? (s.compact ? 7 : 10) : (big ? 16 : 12)
-            let vy: CGFloat = s.circle ? (s.compact ? 7 : 10) : (big ? 8 : 5)
+            let hx: CGFloat = s.circle ? (s.compact ? 5 : 10) : (big ? 16 : 12)
+            let vy: CGFloat = s.circle ? (s.compact ? 5 : 10) : (big ? 8 : 5)
             let washOn = hover && enabled && !pressed
             let wash: Color = (s.prominent ? s.onTint : Color.primary).opacity(washOn ? 0.09 : 0)
             let ring = focused && enabled && showsFocusRing
