@@ -24,7 +24,7 @@ final class DemoDaemon: @unchecked Sendable {
         }
         if let e = endsAt, e > Date() {
             return Response(ok: true, state: "active", remainingSeconds: e.timeIntervalSinceNow, mode: .blocklist, entryCount: entries.count,
-                            emergencyReadyInSeconds: emergencyAt.map { max(0, $0.timeIntervalSinceNow) }, endsAt: e.timeIntervalSince1970, strictness: .locked)
+                            emergencyReadyInSeconds: emergencyAt.map { max(0, $0.timeIntervalSinceNow) }, endsAt: e.timeIntervalSince1970, strictness: .locked, entries: entries)
         }
         endsAt = nil
         return Response(ok: true)
@@ -52,6 +52,10 @@ final class AppModel {
     var stopIndex = Double(Duration.index(ofMinutes: 60))
 
     var isRunning = false
+    /// What the daemon is actually blocking (from status); nil when idle or the daemon predates it.
+    private(set) var activeEntries: [String]?
+    /// The list to display: the live block's while running, else the saved one.
+    var shownEntries: [String] { isRunning ? (activeEntries ?? entries) : entries }
     var remaining: Double = 0
     var endsAt: Date?
     var warnings: [String] = []
@@ -153,6 +157,7 @@ final class AppModel {
         if !r.ok { errorNote = r.error } else if req != .status { errorNote = nil }
         let active = r.ok && r.state == "active"
         isRunning = active
+        activeEntries = active ? r.entries : nil
         remaining = active ? (r.remainingSeconds ?? 0) : 0
         endsAt = active ? Date().addingTimeInterval(remaining) : nil
         if !active { blockTotal = 0 } else if blockTotal == 0 { blockTotal = isDemo ? remaining / (ProcessInfo.processInfo.environment["JISEI_DEMO_LEFT"].flatMap(Double.init) ?? 0.65) : remaining }   // demo: ~35% already elapsed
@@ -207,10 +212,10 @@ final class AppModel {
 
     /// Count first: "12 sites · news.example, video.example…"
     var summary: String {
-        let n = entries.count
+        let n = shownEntries.count
         let count = "\(n) site\(n == 1 ? "" : "s")"
         if mode == .allowlist { return "Allowing \(count) · everything else blocked" }
         if n == 0 { return "The blocklist is empty" }
-        return "\(count) · " + entries.prefix(2).joined(separator: ", ") + (n > 2 ? "…" : "")
+        return "\(count) · " + shownEntries.prefix(2).joined(separator: ", ") + (n > 2 ? "…" : "")
     }
 }

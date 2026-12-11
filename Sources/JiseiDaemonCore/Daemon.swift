@@ -143,7 +143,7 @@ public final class Daemon {
         guard let r = rec, let rem = remaining() else { return Response(ok: true) }
         return Response(ok: true, state: "active", remainingSeconds: rem, mode: r.mode, entryCount: r.entries.count,
                         emergencyReadyInSeconds: r.emergencyReadyAt.map { max(0, rem - $0) }, warnings: warnings,
-                        endsAt: clock.wall.timeIntervalSince1970 + rem, strictness: r.options.strictness)
+                        endsAt: clock.wall.timeIntervalSince1970 + rem, strictness: r.options.strictness, entries: r.entries)
     }
 
     private struct Refusal: Error { var message: String }

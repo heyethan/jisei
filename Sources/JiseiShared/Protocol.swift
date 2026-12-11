@@ -125,6 +125,8 @@ public struct Response: Codable, Equatable {
     public var remainingSeconds: Double?
     public var mode: Mode?
     public var entryCount: Int?
+    /// The active block's entries as the daemon holds them (status only); nil from older daemons or when idle.
+    public var entries: [String]?
     /// nil = no emergency exit requested; 0 = can be confirmed now.
     public var emergencyReadyInSeconds: Double?
     /// Bypass warnings (VPN, proxy) seen during the block. Empty when none.
@@ -139,7 +141,8 @@ public struct Response: Codable, Equatable {
 
     public init(ok: Bool, error: String? = nil, state: String = "none", remainingSeconds: Double? = nil,
                 mode: Mode? = nil, entryCount: Int? = nil, emergencyReadyInSeconds: Double? = nil, warnings: [String] = [],
-                endsAt: Double? = nil, strictness: Strictness? = nil, pfRuleCount: Int? = nil, hostsLineCount: Int? = nil, schedules: [Schedule] = []) {
+                endsAt: Double? = nil, strictness: Strictness? = nil, pfRuleCount: Int? = nil, hostsLineCount: Int? = nil, schedules: [Schedule] = [], entries: [String]? = nil) {
+        self.entries = entries
         self.endsAt = endsAt; self.strictness = strictness; self.pfRuleCount = pfRuleCount; self.hostsLineCount = hostsLineCount; self.schedules = schedules
         self.warnings = warnings
         self.ok = ok; self.error = error; self.state = state; self.remainingSeconds = remainingSeconds
@@ -153,6 +156,7 @@ public struct Response: Codable, Equatable {
         remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
         mode = try c.decodeIfPresent(Mode.self, forKey: .mode)
         entryCount = try c.decodeIfPresent(Int.self, forKey: .entryCount)
+        entries = try c.decodeIfPresent([String].self, forKey: .entries)
         emergencyReadyInSeconds = try c.decodeIfPresent(Double.self, forKey: .emergencyReadyInSeconds)
         warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []   // older daemon
         endsAt = try c.decodeIfPresent(Double.self, forKey: .endsAt)

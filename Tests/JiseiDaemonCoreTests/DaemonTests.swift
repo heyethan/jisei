@@ -126,6 +126,22 @@ final class DaemonTests: XCTestCase {
         XCTAssertEqual(d2.handle(.status).entryCount, 3)
     }
 
+    func testStatusCarriesActiveEntriesAndRoundTrips() throws {
+        let d = makeDaemon(resolver: FakeResolver(["a.invalid": ["192.0.2.1"], "b.invalid": ["192.0.2.2"]]))
+        XCTAssertNil(d.handle(.status).entries, "idle: no entries")
+        _ = start(d)
+        let st = d.handle(.status)
+        XCTAssertEqual(st.entries?.count, st.entryCount)
+        XCTAssertTrue(st.entries?.isEmpty == false)
+        let back = try JSONDecoder().decode(Response.self, from: JSONEncoder().encode(st))
+        XCTAssertEqual(back, st)
+        XCTAssertEqual(back.entries, st.entries)
+        // older daemon: JSON without "entries" still decodes
+        let old = Data(#"{"ok":true,"state":"active","entryCount":2}"#.utf8)
+        let r = try JSONDecoder().decode(Response.self, from: old)
+        XCTAssertNil(r.entries); XCTAssertEqual(r.entryCount, 2)
+    }
+
     func testAddEntriesRefusedInAllowlistAndWithoutBlock() {
         let d = makeDaemon()
         XCTAssertFalse(d.handle(.addEntries(["a.invalid"])).ok)

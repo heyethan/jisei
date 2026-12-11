@@ -61,11 +61,11 @@ struct MenuBarPanel: View {
                 .reveal(0, x: -12)
             if let end = model.endsAt { Text("ends \(endsText(end))").foregroundStyle(Color.quiet).reveal(0.06, x: -12) }
             BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(height: 3).reveal(0.1)
-            Text(model.mode == .allowlist ? "Only these are allowed" : "\(model.entries.count) site\(model.entries.count == 1 ? "" : "s") blocked")
+            Text(model.mode == .allowlist ? "Only these are allowed" : "\(model.shownEntries.count) site\(model.shownEntries.count == 1 ? "" : "s") blocked")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4).reveal(0.12, x: -12)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(model.entries.enumerated()), id: \.element) { i, e in
+                    ForEach(Array(model.shownEntries.enumerated()), id: \.element) { i, e in
                         HStack(spacing: 10) {
                             Text(monogram(e)).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                                 .frame(width: 20, height: 20).background(Circle().fill(Color.monogram)).accessibilityHidden(true)
@@ -79,8 +79,8 @@ struct MenuBarPanel: View {
             .frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)
             // more rows than fit: fade the bottom edge so the cut row reads as "scroll for more", not clipped
             .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                         .init(color: .black, location: model.entries.count > 7 ? 0.8 : 1),
-                                         .init(color: .black.opacity(model.entries.count > 7 ? 0 : 1), location: 1)],
+                                         .init(color: .black, location: model.shownEntries.count > 7 ? 0.8 : 1),
+                                         .init(color: .black.opacity(model.shownEntries.count > 7 ? 0 : 1), location: 1)],
                                  startPoint: .top, endPoint: .bottom))
             Button("Open Jisei") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
                 .secondaryButton().frame(maxWidth: .infinity, alignment: .trailing).reveal(0.2, x: 12)

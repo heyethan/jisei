@@ -7,7 +7,7 @@ import JiseiShared
 extension AppModel {
     /// Share of the block still to run, 0...1.
     var left: Double { blockTotal > 0 ? min(max(remaining / blockTotal, 0), 1) : 1 }
-    var siteCount: String { let n = entries.count; return mode == .allowlist ? "\(n) allowed" : n == 0 ? "No sites" : "\(n) site\(n == 1 ? "" : "s")" }
+    var siteCount: String { let n = shownEntries.count; return mode == .allowlist ? "\(n) allowed" : n == 0 ? "No sites" : "\(n) site\(n == 1 ? "" : "s")" }
 }
 
 

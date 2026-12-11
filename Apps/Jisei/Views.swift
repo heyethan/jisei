@@ -163,7 +163,7 @@ struct Footer: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             // monogram stack + count replaces the text summary (Ethan 2026-12-10)
-            if !model.entries.isEmpty { MonogramStack(entries: model.entries) }
+            if !model.shownEntries.isEmpty { MonogramStack(entries: model.shownEntries) }
             Text(model.siteCount).foregroundStyle(Color.quiet).lineLimit(1)
                 .accessibilityLabel(model.summary)
             Spacer(minLength: 12)
@@ -438,7 +438,7 @@ struct BlocklistView: View {
 
     private var visible: [String] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return q.isEmpty ? model.entries : model.entries.filter { $0.lowercased().contains(q) }
+        return q.isEmpty ? model.shownEntries : model.shownEntries.filter { $0.lowercased().contains(q) }
     }
 
     private func flash(_ added: Set<String>) {
@@ -481,7 +481,7 @@ struct BlocklistView: View {
 
     var body: some View {
         let locked = model.isRunning
-        let n = model.entries.count
+        let n = model.shownEntries.count
         VStack(alignment: .leading, spacing: 0) {
             ScreenHeader {
                 Text(n == 0 ? "No sites" : n == 1 ? "1 site" : "\(n) sites").font(.headline)
