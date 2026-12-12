@@ -6,11 +6,21 @@ import JiseiShared
 final class DemoDaemon: @unchecked Sendable {
     private let lock = NSLock()
     private var endsAt: Date?
-    private(set) var entries = ["news.example", "video.example", "social.example", "*.feed.example", "chat.example", "shop.example",
+    private(set) var entries: [String] = {
+        // demo-only (JISEI_DEMO): JISEI_DEMO_ENTRIES_FILE = one entry per line, for screenshots of long or large lists
+        if let f = ProcessInfo.processInfo.environment["JISEI_DEMO_ENTRIES_FILE"], let t = try? String(contentsOfFile: f, encoding: .utf8) {
+            return t.split(whereSeparator: \.isNewline).map(String.init)
+        }
+        return ["news.example", "video.example", "social.example", "*.feed.example", "chat.example", "shop.example",
                                 "games.example", "forum.example", "clips.example", "stream.example", "photos.example", "podcasts.example"]
+    }()
+    private let warnings: [String] = {   // demo-only: JISEI_DEMO_WARNINGS_FILE = one warning per line
+        ProcessInfo.processInfo.environment["JISEI_DEMO_WARNINGS_FILE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+            .map { $0.split(whereSeparator: \.isNewline).map(String.init) } ?? []
+    }()
     private var emergencyAt: Date?
 
-    init(running: Bool) { if running { endsAt = Date().addingTimeInterval(1 * 3600 + 42 * 60 + 10) } }
+    init(running: Bool) { if running { endsAt = Date().addingTimeInterval(ProcessInfo.processInfo.environment["JISEI_DEMO_SECONDS"].flatMap(Double.init) ?? 1 * 3600 + 42 * 60 + 10) } }
 
     func handle(_ r: Request) -> Response {
         lock.lock(); defer { lock.unlock() }
@@ -24,7 +34,7 @@ final class DemoDaemon: @unchecked Sendable {
         }
         if let e = endsAt, e > Date() {
             return Response(ok: true, state: "active", remainingSeconds: e.timeIntervalSinceNow, mode: .blocklist, entryCount: entries.count,
-                            emergencyReadyInSeconds: emergencyAt.map { max(0, $0.timeIntervalSinceNow) }, endsAt: e.timeIntervalSince1970, strictness: .locked, entries: entries)
+                            emergencyReadyInSeconds: emergencyAt.map { max(0, $0.timeIntervalSinceNow) }, warnings: warnings, endsAt: e.timeIntervalSince1970, strictness: .locked, entries: entries)
         }
         endsAt = nil
         return Response(ok: true)
@@ -54,8 +64,11 @@ final class AppModel {
     var isRunning = false
     /// What the daemon is actually blocking (from status); nil when idle or the daemon predates it.
     private(set) var activeEntries: [String]?
+    /// True total from status; `activeEntries` may be capped by the daemon.
+    private(set) var activeCount: Int?
     /// The list to display: the live block's while running, else the saved one.
     var shownEntries: [String] { isRunning ? (activeEntries ?? entries) : entries }
+    var shownCount: Int { isRunning ? (activeCount ?? shownEntries.count) : entries.count }
     var remaining: Double = 0
     var endsAt: Date?
     var warnings: [String] = []
@@ -158,6 +171,7 @@ final class AppModel {
         let active = r.ok && r.state == "active"
         isRunning = active
         activeEntries = active ? r.entries : nil
+        activeCount = active ? r.entryCount : nil
         remaining = active ? (r.remainingSeconds ?? 0) : 0
         endsAt = active ? Date().addingTimeInterval(remaining) : nil
         if !active { blockTotal = 0 } else if blockTotal == 0 { blockTotal = isDemo ? remaining / (ProcessInfo.processInfo.environment["JISEI_DEMO_LEFT"].flatMap(Double.init) ?? 0.65) : remaining }   // demo: ~35% already elapsed

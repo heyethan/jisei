@@ -9,19 +9,31 @@ extension AppModel {
     /// Ramp position of the time left: the block cools toward blue as it ends.
     var heat: Double { Ramp.fraction(minutes: remaining / 60) }
     var left: Double { blockTotal > 0 ? min(max(remaining / blockTotal, 0), 1) : 1 }
-    var siteCount: String { let n = shownEntries.count; return mode == .allowlist ? "\(n) allowed" : n == 0 ? "No sites" : "\(n) site\(n == 1 ? "" : "s")" }
+    var siteCount: String { let n = shownCount, f = n.formatted(); return mode == .allowlist ? "\(f) allowed" : n == 0 ? "No sites" : "\(f) site\(n == 1 ? "" : "s")" }
 }
 
 
-/// Monogram disc (letter or "+N").
+/// A monogram letter, or an SF Symbol when the letter would mean nothing (punycode, IP literals).
+struct MonogramFace: View {
+    let text: String
+    var symbol: String?
+    var body: some View { if let symbol { Image(systemName: symbol) } else { Text(text) } }
+}
+
+/// "9k" for counts that would not fit a disc (floor, so the badge never overstates); exact below 1,000.
+func compactCount(_ n: Int) -> String { n < 1000 ? "\(n)" : "\(n / 1000)k" }
+
+/// Monogram disc (letter, symbol or "+N").
 struct Disc: View {
     let text: String
+    var symbol: String?
     var size: CGFloat = 26
     var body: some View {
-        Text(text).font(.system(size: size * 0.43, weight: .semibold)).foregroundStyle(.white)
-            .frame(minWidth: size, minHeight: size).padding(.horizontal, text.count > 1 ? 4 : 0)
-            .background(Capsule().fill(Color.monogram))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
+        MonogramFace(text: text, symbol: symbol).font(.system(size: size * 0.43, weight: .semibold)).foregroundStyle(.white)
+            .lineLimit(1).minimumScaleFactor(0.5).padding(.horizontal, 2)
+            .frame(width: size, height: size)   // always a circle; "+999" / "+9k" scale down to fit
+            .background(Circle().fill(Color.monogram))
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
             .accessibilityHidden(true)
     }
 }
@@ -52,11 +64,12 @@ struct Mark: Shape {
 /// First four sites as overlapping monogram discs, then "+N".
 struct MonogramStack: View {
     let entries: [String]
+    var total: Int? = nil   // true count when `entries` is capped
     var body: some View {
-        let shown = Array(entries.prefix(4)), extra = entries.count - shown.count
+        let shown = Array(entries.prefix(4)), extra = (total ?? entries.count) - shown.count
         HStack(spacing: -9) {
-            ForEach(Array(shown.enumerated()), id: \.offset) { _, e in Disc(text: monogram(e)) }
-            if extra > 0 { Disc(text: "+\(extra)") }
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, e in Disc(text: monogram(e), symbol: monogramSymbol(e)) }
+            if extra > 0 { Disc(text: "+\(compactCount(extra))") }
         }
         .accessibilityHidden(true)
     }

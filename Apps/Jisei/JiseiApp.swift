@@ -63,13 +63,13 @@ struct MenuBarPanel: View {
                 .reveal(0, x: -12)
             if let end = model.endsAt { Text("ends \(endsText(end))").foregroundStyle(Color.quiet).reveal(0.06, x: -12) }
             BlockProgress(total: model.blockTotal, remaining: model.remaining).frame(height: 3).reveal(0.1)
-            Text(model.mode == .allowlist ? "Only these are allowed" : "\(model.shownEntries.count) site\(model.shownEntries.count == 1 ? "" : "s") blocked")
+            Text(model.mode == .allowlist ? "Only these are allowed" : "\(model.shownCount.formatted()) site\(model.shownCount == 1 ? "" : "s") blocked")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4).reveal(0.12, x: -12)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(model.shownEntries.enumerated()), id: \.element) { i, e in
                         HStack(spacing: 10) {
-                            Text(monogram(e)).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                            MonogramFace(text: monogram(e), symbol: monogramSymbol(e)).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                                 .frame(width: 20, height: 20).background(Circle().fill(Color.monogram)).accessibilityHidden(true)
                             Text(e).lineLimit(1).truncationMode(.middle)
                         }

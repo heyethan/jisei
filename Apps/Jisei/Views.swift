@@ -35,9 +35,8 @@ struct GlassGroup<Content: View>: View {
 private func height(_ s: Screen) -> CGFloat? {
     switch s {
     case .home: 287     // fit content (tick ruler + one-line footer): 24 pt top and bottom (QA 2026-12-10)
-    case .running: 344  // self-hold figure + digits, no progress bar (2026-12-11)
     case .blocklist: 460
-    case .add, .extend, .emergency: nil
+    case .running, .add, .extend, .emergency: nil   // running: figure + digits + buttons + footer, plus however many warnings (all shown in full)
     }
 }
 
@@ -163,7 +162,7 @@ struct Footer: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             // monogram stack + count replaces the text summary (Ethan 2026-12-10)
-            if !model.shownEntries.isEmpty { MonogramStack(entries: model.shownEntries) }
+            if !model.shownEntries.isEmpty { MonogramStack(entries: model.shownEntries, total: model.shownCount) }
             Text(model.siteCount).foregroundStyle(Color.quiet).lineLimit(1)
                 .accessibilityLabel(model.summary)
             Spacer(minLength: 12)
@@ -257,7 +256,12 @@ struct TimerView: View {
                 .controlSize(.large)
             }
             .fixedSize(horizontal: true, vertical: false)
-            if !model.warnings.isEmpty { Text(model.warnings.joined(separator: " ")).font(.callout).foregroundStyle(.secondary) }
+            if !model.warnings.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.warnings, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
+                }
+                .font(.callout).foregroundStyle(Color.quiet).frame(maxWidth: .infinity, alignment: .leading)
+            }
             Notes()
             Footer(buttonTitle: "View Blocklist") { model.push(.blocklist) }
         }
@@ -317,7 +321,7 @@ struct AddView: View {
 
     var body: some View {
         SubScreen(title: "Add to Blocklist") {
-            Text("Add a site, or paste a list.").foregroundStyle(.secondary)
+            Text("Add a site, or paste a list.").foregroundStyle(Color.quiet)
             QuickAddField(text: $draft, focus: $focused, failed: failed, onSubmit: submit) { new, old in
                 if new.count - old.count > 1, QuickAddField.lines(new).split(separator: "\n").count > 1 { submit() }
             }
@@ -387,7 +391,7 @@ struct ExtendView: View {
                     Text("Add \(Duration.label(minutes: minutes))").font(.title3)
                     Spacer()
                     Text("new end \(endsText((baseEnd ?? model.endsAt ?? Date()).addingTimeInterval(Double(minutes * 60))))")
-                        .foregroundStyle(pulse ? Color.problem : Color.secondary)
+                        .foregroundStyle(pulse ? Color.problem : Color.quiet)
                         .scaleEffect(pulse && !reduceMotion ? 1.04 : 1, anchor: .trailing)
                         .animation(reduceMotion ? M.short : M.snappy, value: pulse)
                 }
@@ -480,10 +484,10 @@ struct BlocklistView: View {
 
     var body: some View {
         let locked = model.isRunning
-        let n = model.shownEntries.count
+        let n = model.shownCount
         VStack(alignment: .leading, spacing: 0) {
             ScreenHeader {
-                Text(n == 0 ? "No sites" : n == 1 ? "1 site" : "\(n) sites").font(.headline)
+                Text(n == 0 ? "No sites" : n == 1 ? "1 site" : "\(n.formatted()) sites").font(.headline)
                     .contentTransition(.numericText(value: Double(n)))
                     .animation(reduceMotion ? nil : M.roll, value: n)
             } trailing: {
@@ -509,27 +513,26 @@ struct BlocklistView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().disabled(locked)
                 if model.mode == .allowlist {
-                    Text("Everything else is blocked.").font(.callout).foregroundStyle(.secondary).transition(.blurFade)
+                    Text("Everything else is blocked.").font(.callout).foregroundStyle(Color.quiet).transition(.blurFade)
                 }
                 if locked {
-                    Text("The list is read-only while a block is running.").font(.callout).foregroundStyle(.secondary)
+                    Text("The list is read-only while a block is running.").font(.callout).foregroundStyle(Color.quiet)
                 } else {
                     HStack(spacing: 8) {
                         QuickAddField(text: $draft, focus: $draftFocused, failed: failed, onSubmit: submit) { new, old in
                             // a paste (several characters at once) holding more than one entry is added straight away
                             if new.count - old.count > 1, QuickAddField.lines(new).split(separator: "\n").count > 1 { submit() }
                         }
-                        if n > 8 {
-                            Button {
-                                withAnimation(reduceMotion ? M.short : M.soft) { searching.toggle(); if !searching { query = "" } }
-                                searchFocused = searching
-                            } label: { Image(systemName: "magnifyingglass").frame(width: 14, height: 14) }
-                                .secondaryButton(circle: true).accessibilityLabel("Search").transition(.blurFade)
-                        }
+                        // always shown: it used to appear at 9 sites and narrow the field (a 4 pt layout shift)
+                        Button {
+                            withAnimation(reduceMotion ? M.short : M.soft) { searching.toggle(); if !searching { query = "" } }
+                            searchFocused = searching
+                        } label: { Image(systemName: "magnifyingglass").frame(width: 14, height: 14) }
+                            .secondaryButton(circle: true).accessibilityLabel("Search")
                     }
-                    if searching && n > 8 {
+                    if searching {
                         HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Image(systemName: "magnifyingglass").foregroundStyle(Color.quiet).accessibilityHidden(true)
                             TextField("Search sites", text: $query).textFieldStyle(.plain).focused($searchFocused)
                         }
                         .fieldChrome(focused: searchFocused).transition(.blurFade)
@@ -540,7 +543,7 @@ struct BlocklistView: View {
                         }
                         .font(.callout).foregroundStyle(Color.problem).transition(.blurFade)
                     } else if let note = importNote {
-                        Text(note).font(.callout).foregroundStyle(.secondary).transition(.blurFade)
+                        Text(note).font(.callout).foregroundStyle(Color.quiet).transition(.blurFade)
                     }
                 }
             }
@@ -568,10 +571,10 @@ struct BlocklistView: View {
                 if n == 0 {
                     VStack(spacing: 4) {
                         Text("No sites yet").font(.headline)
-                        Text("Add one above, or import a list.").foregroundStyle(.secondary)
+                        Text("Add one above, or import a list.").foregroundStyle(Color.quiet)
                     }
                 } else if visible.isEmpty {
-                    Text("No matches").foregroundStyle(.secondary)
+                    Text("No matches").foregroundStyle(Color.quiet)
                 }
             }
             // only the BOTTOM edge fades, so the last row never reads as cut off
@@ -579,7 +582,7 @@ struct BlocklistView: View {
             .frame(maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .confirmationDialog("Remove all \(n) site\(n == 1 ? "" : "s")?", isPresented: $confirmClear, titleVisibility: .visible) {
+        .confirmationDialog("Remove all \(n.formatted()) site\(n == 1 ? "" : "s")?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Remove All", role: .destructive) { remove(Set(model.entries)) }
         } message: { Text("This clears the whole list.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
@@ -608,7 +611,7 @@ struct QuickAddField: View {
     static func lines(_ s: String) -> String { String(s.map { ",; \t".contains($0) ? "\n" : $0 }) }
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "plus").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(systemName: "plus").foregroundStyle(Color.quiet).accessibilityHidden(true)
             TextField("Add a site or *.domain", text: $text).textFieldStyle(.plain).focused(focus)
                 .autocorrectionDisabled().onSubmit(onSubmit)
                 .onChange(of: text) { old, new in onChange(new, old) }
@@ -638,11 +641,11 @@ private struct SiteRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(letter).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+            MonogramFace(text: letter, symbol: monogramSymbol(entry)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
                 .frame(width: 22, height: 22).background(Circle().fill(Color.monogram)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(entry)
-                if entry.hasPrefix("*.") { Text("All subdomains").font(.caption).foregroundStyle(.secondary) }
+                Text(entry).lineLimit(1).truncationMode(.middle).help(entry)
+                if entry.hasPrefix("*.") { Text("All subdomains").font(.caption).foregroundStyle(Color.quiet) }
             }
             Spacer(minLength: 8)
             if canEdit {
@@ -691,12 +694,12 @@ struct EmergencyView: View {
     var body: some View {
         SubScreen(title: "Emergency Exit") {
             if !model.isRunning {
-                Text("No block is running.").foregroundStyle(.secondary)
+                Text("No block is running.").foregroundStyle(Color.quiet)
             } else if let wait = model.emergencyReady {
                 if wait > 0 {
-                    Text("You can end the block in \(Duration.clock(wait)).").foregroundStyle(.secondary)
+                    Text("You can end the block in \(Duration.clock(wait)).").foregroundStyle(Color.quiet)
                 } else {
-                    Text("Type the sentence below exactly to end the block now.").foregroundStyle(.secondary)
+                    Text("Type the sentence below exactly to end the block now.").foregroundStyle(Color.quiet)
                     Text(Constants.emergencyPhrase).textSelection(.enabled)
                     TextField("Sentence", text: $phrase).textFieldStyle(.roundedBorder)
                     Button("End Block Now", role: .destructive) { run(.confirmEmergencyExit(phrase: phrase), thenHome: true) }
@@ -706,7 +709,7 @@ struct EmergencyView: View {
                         .actionRow()
                 }
             } else {
-                Text("You'll wait \(Duration.label(minutes: max(1, model.emergencyDelay / 60))), then type a sentence. The block stays on until then.").foregroundStyle(.secondary)
+                Text("You'll wait \(Duration.label(minutes: max(1, model.emergencyDelay / 60))), then type a sentence. The block stays on until then.").foregroundStyle(Color.quiet)
                 Button("Request Emergency Exit") { run(.requestEmergencyExit, thenHome: false) }
                     .secondaryButton().controlSize(.large).pending(model.showSpinner && busy)
                     .allowsHitTesting(!busy).errorFeedback(failed).reveal(0.18, x: 12)
@@ -724,6 +727,16 @@ func monogram(_ entry: String) -> String {
     if s.hasPrefix("*.") { s = s.dropFirst(2) }
     if s.hasPrefix("www.") { s = s.dropFirst(4) }
     return s.first.map { String($0).uppercased() } ?? "?"
+}
+
+/// SF Symbol for entries whose first character says nothing: punycode or non-ASCII hosts ("globe"), IP literals and CIDRs ("network").
+func monogramSymbol(_ entry: String) -> String? {
+    var s = Substring(entry)
+    if s.hasPrefix("*.") { s = s.dropFirst(2) }
+    if s.hasPrefix("www.") { s = s.dropFirst(4) }
+    if s.hasPrefix("[") || s.contains(":") || s.range(of: #"^\d{1,3}(\.\d{1,3}){3}(/\d+)?$"#, options: .regularExpression) != nil { return "network" }
+    if s.hasPrefix("xn--") || s.first.map({ !$0.isASCII }) == true { return "globe" }
+    return nil
 }
 
 func endsText(_ d: Date, calendar: Calendar = .current) -> String {

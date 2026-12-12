@@ -255,11 +255,15 @@ struct HoldSurface<Label: View>: View, Animatable {
     let ns: Namespace.ID
     @ViewBuilder var label: (Color) -> Label
     @Environment(\.accessibilityReduceMotion) private var rm
+    @Environment(\.isEnabled) private var enabled
     var animatableData: CGFloat { get { progress } set { progress = newValue } }
     var body: some View {
         HoldFill(progress: progress, flows: !rm)
+        // solid base: the tinted glass alone rendered mid-grey (no label contrast) and ignores .opacity, so enabled looked disabled.
+        // Enabled = ink; disabled = a faint neutral with a muted label.
+        .background(Capsule().fill(enabled ? Color.ink : Color.primary.opacity(0.14)))
         // the label lives INSIDE the glass; ink-coloured on the base, white where the fill has passed (the base is near-white in dark mode)
-        .overlay { label(.inkText) }
+        .overlay { label(enabled ? .inkText : Color.quiet.opacity(0.6)) }
         .overlay { GeometryReader { g in label(.white).frame(width: g.size.width, height: g.size.height).mask(alignment: .leading) { Rectangle().frame(width: g.size.width * progress) } } }
         .glass(Color.ink, morph: ("primary", ns))
     }
