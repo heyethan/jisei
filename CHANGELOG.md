@@ -5,6 +5,8 @@ All notable changes to Jisei. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
 ### Fixed
 - Blocks with thousands of IP entries failed to start (pfctl timed out); rules now use pf tables, so a 10,000-entry
   block loads in about a second.
