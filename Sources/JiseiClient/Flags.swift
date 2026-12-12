@@ -11,7 +11,8 @@ public struct Flags {
         var i = 0
         func value() throws -> String { i += 1; guard i < a.count else { throw CLIError("\(a[i - 1]) needs a value") }; return a[i] }
         func mins() throws -> Int {
-            guard let m = Double(try value()), m > 0, m <= 24 * 60 else { throw CLIError("expected minutes between 0 and 1440") }
+            guard let m = Double(try value()), m > 0, m <= 24 * 60 else { throw CLIError("expected minutes between 1 and 1440") }
+            guard m >= 1 else { throw CLIError("minimum is 1 minute (60 seconds)") }
             return Int((m * 60).rounded())
         }
         while i < a.count {

@@ -40,13 +40,16 @@ public final class Daemon {
     private var lastIntegrity: TimeInterval = 0
     private var pendingClear = false
     private let bypassCheck: () -> [String]
+    private let systemDNS: () -> SystemDNS
+    /// Grow-only like the plan: a failed re-read of the system DNS config must not start blocking the resolver mid-block.
+    private var dnsExempt = SystemDNS()
     private var warnings: [String] = []
 
     // ponytail: pf already carries the ProcessRunner, so none is injected separately.
     public init(clock: Clock, store: StateStore, pf: PFController, hosts: HostsController, resolver: Resolver,
-                bypassCheck: @escaping () -> [String] = { [] }, calendar: Calendar = .current,
+                bypassCheck: @escaping () -> [String] = { [] }, systemDNS: @escaping () -> SystemDNS = { SystemDNS() }, calendar: Calendar = .current,
                 log: @escaping (String) -> Void = { FileHandle.standardError.write(Data(("jiseid: " + $0 + "\n").utf8)) }) {
-        self.clock = clock; self.store = store; self.pf = pf; self.hosts = hosts; self.bypassCheck = bypassCheck; self.log = log
+        self.clock = clock; self.store = store; self.pf = pf; self.hosts = hosts; self.bypassCheck = bypassCheck; self.systemDNS = systemDNS; self.log = log
         self.calendar = calendar
         schedulesFile = store.paths[0].deletingLastPathComponent().appendingPathComponent("schedules.json")
         schedules = (try? Data(contentsOf: schedulesFile)).flatMap { try? JSONDecoder().decode([Schedule].self, from: $0) } ?? []
@@ -77,6 +80,12 @@ public final class Daemon {
     // MARK: tick (1 s)
 
     public func tick() {
+        // L6: re-resolution can take seconds; do it before taking the lock so requests are never stuck behind it.
+        lock.lock()
+        let due = rec != nil && (clock.monotonic - lastIntegrity >= Self.integrityEvery || clock.monotonic < lastIntegrity)
+        let job = due ? (entries, rec!.mode.engine, engineOptions(rec!.options, refreshDNS: true)) : nil
+        lock.unlock()
+        let fresh = job.map { planner.plan(entries: $0.0, mode: $0.1, options: $0.2) }
         lock.lock(); defer { lock.unlock() }
         if pendingClear { pendingClear = !clearRules() }
         guard rec != nil else { fireSchedules(); return }
@@ -84,7 +93,7 @@ public final class Daemon {
         guard let st = try? timer.status() else { log("tick: could not checkpoint state"); return }
         switch st {
         case .active:
-            if clock.monotonic - lastIntegrity >= Self.integrityEvery || clock.monotonic < lastIntegrity { integrity() }
+            if clock.monotonic - lastIntegrity >= Self.integrityEvery || clock.monotonic < lastIntegrity { integrity(fresh) }
         case .expired, .none, .unreadable:
             endBlock("block ended")
         }
@@ -92,22 +101,22 @@ public final class Daemon {
     }
 
     /// #10 #11 #15
-    private func integrity() {
+    private func integrity(_ resolved: BlockPlan?) {
         lastIntegrity = clock.monotonic
-        warnings = bypassCheck()
-        // Re-resolve, but only ever grow the plan: a failed lookup (offline) must not weaken the block.
-        let fresh = planner.plan(entries: entries, mode: rec!.mode.engine, options: rec!.options.engine)
-        let oldPf = plan.pfRules.split(separator: "\n").map(String.init)
-        let extraPf = fresh.pfRules.split(separator: "\n").map(String.init).filter { !oldPf.contains($0) }
+        let fresh = resolved ?? planner.plan(entries: entries, mode: rec!.mode.engine, options: engineOptions(rec!.options, refreshDNS: true))
+        warnings = currentWarnings(rec!.mode, rec!.options)
+        // Re-resolved, but only ever grow the plan: a failed lookup (offline) must not weaken the block.
+        let merged = BlockPlan.union(plan.pfRules, fresh.pfRules)
         let extraHosts = fresh.hostsLines.filter { !plan.hostsLines.contains($0) }
         do {
-            if !extraPf.isEmpty || !extraHosts.isEmpty {
-                plan = BlockPlan(pfRules: (oldPf + extraPf).joined(separator: "\n") + "\n", hostsLines: plan.hostsLines + extraHosts)
+            if merged != plan.pfRules || !extraHosts.isEmpty {
+                plan = BlockPlan(pfRules: merged, hostsLines: plan.hostsLines + extraHosts)
                 try applyRules()
                 log("addresses changed; rules re-applied")
                 return
             }
-            if !((try? pf.verify(plan.pfRules)) ?? false) { try pf.apply(plan.pfRules); log("pf rules were missing or altered; re-applied") }
+            let problem: String? = { do { return try pf.diagnose(plan.pfRules) } catch { return "pfctl could not be read: \(error)" } }()
+            if let why = problem { try pf.apply(plan.pfRules); log("pf rules were missing or altered (\(why)); re-applied") }
             if !hosts.verify(plan.hostsLines) { try hosts.apply(plan.hostsLines); log("hosts block was missing or altered; re-applied") }
         } catch { log("integrity: re-apply failed (\(error)); will retry") ; lastIntegrity = -.infinity }
     }
@@ -141,9 +150,12 @@ public final class Daemon {
 
     private func statusResponse() -> Response {
         guard let r = rec, let rem = remaining() else { return Response(ok: true) }
+        // The reply must fit one frame: echo entries up to a byte budget; entryCount stays the true total.
+        var budget = Frame.maxSize / 2
+        let shown = Array(r.entries.prefix { budget -= $0.utf8.count + 4; return budget > 0 })
         return Response(ok: true, state: "active", remainingSeconds: rem, mode: r.mode, entryCount: r.entries.count,
                         emergencyReadyInSeconds: r.emergencyReadyAt.map { max(0, rem - $0) }, warnings: warnings,
-                        endsAt: clock.wall.timeIntervalSince1970 + rem, strictness: r.options.strictness, entries: r.entries)
+                        endsAt: clock.wall.timeIntervalSince1970 + rem, strictness: r.options.strictness, entries: shown)
     }
 
     private struct Refusal: Error { var message: String }
@@ -160,10 +172,11 @@ public final class Daemon {
         guard rec == nil else { return .fail("a block is already active") }
         do {
             let r = try prepare(raw, mode, options, duration)
-            let p = planner.plan(entries: try BlockEntry.parseAll(r.entries), mode: mode.engine, options: options.engine)
-            return Response(ok: true, state: "preview", remainingSeconds: Double(duration), mode: mode, entryCount: raw.count, warnings: bypassCheck(),
+            let parsed = try BlockEntry.parseAll(r.entries)
+            let p = planner.plan(entries: parsed, mode: mode.engine, options: engineOptions(options, refreshDNS: true))
+            return Response(ok: true, state: "preview", remainingSeconds: Double(duration), mode: mode, entryCount: raw.count, warnings: currentWarnings(mode, options, parsed),
                             endsAt: clock.wall.timeIntervalSince1970 + Double(duration), strictness: options.strictness,
-                            pfRuleCount: p.pfRules.split(separator: "\n").filter { !$0.hasPrefix("#") }.count, hostsLineCount: p.hostsLines.count)
+                            pfRuleCount: p.pfRules.split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.hasPrefix("table") }.count, hostsLineCount: p.hostsLines.count)
         } catch let e as Refusal { return .fail(e.message) } catch { return .fail("invalid entries: \(error)") }
     }
 
@@ -196,12 +209,17 @@ public final class Daemon {
     private func addEntries(_ raw: [String]) -> Response {
         guard var r = rec, remaining() != nil else { return .fail("no active block") }
         guard r.mode == .blocklist else { return .fail("entries can only be added to a blocklist block") }
-        r.entries += raw.filter { !r.entries.contains($0) }
         do {
-            let parsed = try BlockEntry.parseAll(r.entries)
+            var parsed = try BlockEntry.parseAll(r.entries)
+            for e in raw {
+                let b = try BlockEntry.parse(e)
+                if !parsed.contains(b) { parsed.append(b); r.entries.append(e) }
+            }
+            guard parsed.count <= BlockEntry.maxEntries else { throw BlockEntryError.tooManyEntries }
             try persist(r)
             entries = parsed
-            plan = planner.plan(entries: parsed, mode: .blocklist, options: r.options.engine)
+            plan = planner.plan(entries: parsed, mode: .blocklist, options: engineOptions(r.options))
+            warnings = currentWarnings(.blocklist, r.options)
         } catch { return .fail("could not add entries: \(error)") }
         do { try applyRules() } catch { log("addEntries: apply failed (\(error)); integrity pass will retry"); lastIntegrity = -.infinity }
         return statusResponse()
@@ -234,7 +252,7 @@ public final class Daemon {
 
     private static func hhmm(_ s: String) -> (Int, Int)? {
         let p = s.split(separator: ":", omittingEmptySubsequences: false)
-        guard p.count == 2, p[0].count == 2, p[1].count == 2, let h = Int(p[0]), let m = Int(p[1]), h < 24, m < 60 else { return nil }
+        guard p.count == 2, p[0].count == 2, p[1].count == 2, (p[0] + p[1]).allSatisfy({ $0.isASCII && $0.isNumber }), let h = Int(p[0]), let m = Int(p[1]), h < 24, m < 60 else { return nil }
         return (h, m)
     }
 
@@ -287,10 +305,42 @@ public final class Daemon {
 
     private func adopt(_ r: Record) throws {
         entries = try BlockEntry.parseAll(r.entries)
-        plan = planner.plan(entries: entries, mode: r.mode.engine, options: r.options.engine)
+        dnsExempt = SystemDNS()
+        plan = planner.plan(entries: entries, mode: r.mode.engine, options: engineOptions(r.options, refreshDNS: true))
         rec = r
         lastIntegrity = clock.monotonic
-        warnings = bypassCheck()
+        warnings = currentWarnings(r.mode, r.options)
+    }
+
+    /// `Options.engine` plus the system's encrypted-DNS servers (L5). Exemptions only ever accumulate while a block runs.
+    private func engineOptions(_ o: Options, refreshDNS: Bool = false) -> PlanOptions {
+        if refreshDNS {
+            let s = systemDNS()
+            dnsExempt.addresses += s.addresses.filter { !dnsExempt.addresses.contains($0) }
+            dnsExempt.hostnames += s.hostnames.filter { !dnsExempt.hostnames.contains($0) }
+        }
+        var p = o.engine
+        p.exemptAddresses = Set(dnsExempt.addresses); p.exemptHostnames = Set(dnsExempt.hostnames)
+        return p
+    }
+
+    /// Bypass-detector findings, the left-unblocked system DNS notice (L5), and over-wide ranges in blocklist mode (W).
+    private func currentWarnings(_ mode: Mode, _ o: Options, _ parsed: [BlockEntry]? = nil) -> [String] {
+        var w = bypassCheck()
+        guard mode == .blocklist else { return w }
+        if o.blockEncryptedDNS, !dnsExempt.addresses.isEmpty {
+            w.append("system encrypted DNS (\(dnsExempt.addresses.joined(separator: ", "))) left unblocked so name resolution keeps working")
+        }
+        for e in parsed ?? entries {
+            switch e.target {
+            case .ipv4(let a) where (e.prefix ?? 32) < 8, .ipv6(let a) where (e.prefix ?? 128) < 16:
+                let n = "\(a)/\(e.prefix!)"
+                w.append(e.prefix == 0 ? "\(n) blocks the entire internet for the whole block; allowlist mode is the tool for blocking everything"
+                                       : "\(n) blocks a very wide range of the internet for the whole block; check it is what you meant")
+            default: break
+            }
+        }
+        return w
     }
 
     private func applyRules() throws {
@@ -327,6 +377,8 @@ public final class Daemon {
         var ok = true
         do { try pf.clear() } catch { log("pf clear failed: \(error)"); ok = false }
         do { try hosts.remove() } catch { log("hosts remove failed: \(error)"); ok = false }
+        // L5: after pf blocked the resolver, mDNSResponder can stay wedged; best effort, never fails the clear.
+        _ = try? pf.runner.run("/usr/bin/killall", ["-HUP", "mDNSResponder"], timeout: 5)
         return ok
     }
 }

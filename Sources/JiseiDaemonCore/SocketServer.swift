@@ -17,11 +17,12 @@ public final class SocketServer {
 
     public func start() throws {
         guard var addr = Frame.address(path) else { throw POSIXError(.ENAMETOOLONG) }
+        signal(SIGPIPE, SIG_IGN)   // SO_NOSIGPIPE can fail on a vanished peer's socket; a dead client must never kill us
         unlink(path)
         fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-        guard rc == 0, chmod(path, 0o666) == 0, listen(fd, 16) == 0 else { let e = errno; close(fd); throw POSIXError(POSIXErrorCode(rawValue: e) ?? .EIO) }
+        guard rc == 0, chmod(path, 0o666) == 0, listen(fd, SOMAXCONN) == 0 else { let e = errno; close(fd); throw POSIXError(POSIXErrorCode(rawValue: e) ?? .EIO) }
         let lfd = fd
         Thread.detachNewThread { [self] in loop(lfd) }
     }

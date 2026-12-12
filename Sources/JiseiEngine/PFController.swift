@@ -40,6 +40,15 @@ public struct PFController {
         guard dry.exitCode == 0 else { throw PFError.dryRunFailed(dry.stderr) }
         let load = try pf(["-a", anchor, "-f", rulesFile.path])
         guard load.exitCode == 0 else { throw PFError.loadFailed(load.stderr) }
+        // `-f` does not reliably replace the contents of a `persist` table that already exists in the anchor (stale members survive
+        // a restart or a re-resolution), so pin each planned table to exactly the planned set. `-T replace` is atomic per table.
+        let listFile = rulesFile.deletingLastPathComponent().appendingPathComponent("table-" + tokenFile.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: listFile) }
+        for t in BlockPlan.tables(in: rules) {
+            try Data((t.members.joined(separator: "\n") + "\n").utf8).write(to: listFile, options: .atomic)
+            let rep = try pf(["-a", anchor, "-t", t.name, "-T", "replace", "-f", listFile.path])
+            guard rep.exitCode == 0 else { throw PFError.loadFailed(rep.stderr) }
+        }
 
         if storedToken() != nil, try enabled() { return }
         let e = try pf(["-E"])
@@ -54,19 +63,34 @@ public struct PFController {
         let f = try pf(["-a", anchor, "-F", "all"])
         guard f.exitCode == 0 else { throw PFError.clearFailed(f.stderr) }
         if let t = storedToken() {
-            let x = try pf(["-X", t])
-            guard x.exitCode == 0 else { throw PFError.clearFailed(x.stderr) }
+            // Anchor is already flushed; a stale token (e.g. after reboot) must not wedge the clear.
+            _ = try? pf(["-X", t])
         }
         try? FileManager.default.removeItem(at: tokenFile)
         try? FileManager.default.removeItem(at: rulesFile)
     }
 
-    /// #10: pf is enabled AND the anchor still holds as many rules as `rules` defines. Caller re-applies on false.
-    public func verify(_ rules: String) throws -> Bool {
-        guard try enabled() else { return false }
+    /// #10 + L4: pf is enabled, the anchor still holds rules, and every planned table is referenced by them and holds exactly
+    /// the planned addresses. Never compares rule counts or text: pfctl's optimizer rewrites those. Caller re-applies on false.
+    public func verify(_ rules: String) throws -> Bool { try diagnose(rules) == nil }
+
+    /// nil when intact; otherwise why not (enabled? rules empty? which table is missing/extra, counts + up to 3 sample addresses).
+    public func diagnose(_ rules: String) throws -> String? {
+        guard try enabled() else { return "pf is not enabled" }
         let r = try pf(["-a", anchor, "-s", "rules"])
-        guard r.exitCode == 0 else { return false }
-        return Self.ruleCount(r.stdout) == Self.ruleCount(rules)
+        guard r.exitCode == 0 else { return "pfctl -s rules failed (exit \(r.exitCode)): \(r.stderr)" }
+        guard Self.ruleCount(r.stdout) > 0 else { return "anchor has no rules" }
+        for t in BlockPlan.tables(in: rules) {
+            guard r.stdout.contains("<\(t.name)>") else { return "no rule references table <\(t.name)>" }
+            let shown = try pf(["-a", anchor, "-t", t.name, "-T", "show"])
+            guard shown.exitCode == 0 else { return "table <\(t.name)> unreadable (exit \(shown.exitCode)): \(shown.stderr)" }
+            let have = Set(shown.stdout.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }), want = Set(t.members)
+            if have != want {
+                func sample(_ s: Set<String>) -> String { "\(s.count) [\(s.sorted().prefix(3).joined(separator: ", "))]" }
+                return "table <\(t.name)> differs: missing \(sample(want.subtracting(have))), extra \(sample(have.subtracting(want)))"
+            }
+        }
+        return nil
     }
 
     static func ruleCount(_ text: String) -> Int {

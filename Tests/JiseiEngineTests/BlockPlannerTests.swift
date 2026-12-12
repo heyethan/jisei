@@ -14,12 +14,18 @@ final class BlockPlannerTests: XCTestCase {
 
     func testBlocklistSnapshot() throws {
         let p = try plan(["example.invalid", "192.0.2.0/24", "2001:db8::/32", "192.0.2.5:443"], .blocklist, common: true)
-        var exp = ["# jisei ruleset"]
-        for t in ["192.0.2.10", "2001:db8::10", "192.0.2.11", "192.0.2.0/24", "2001:db8::/32", "192.0.2.5 port 443"] {
-            exp += pair("block return", t)
-        }
+        let exp = ["# jisei ruleset",
+                   "table <jisei_any> persist { 192.0.2.10, 2001:db8::10, 192.0.2.11, 192.0.2.0/24, 2001:db8::/32 }",
+                   "table <jisei_p443> persist { 192.0.2.5 }",
+                   "block return out proto { tcp udp } from any to <jisei_any>",
+                   "block return out proto { tcp udp } from any to <jisei_p443> port 443"]
         XCTAssertEqual(p.pfRules, exp.joined(separator: "\n") + "\n")
         XCTAssertEqual(p.hostsLines, ["example.invalid", "m.example.invalid", "www.example.invalid"].flatMap { ["0.0.0.0\t\($0)", "::\t\($0)"] })
+    }
+
+    func testTableMembersAreNetworkAddresses() throws {
+        let p = try plan(["10.1.2.3/8", "2001:db8::5/32", "192.0.2.7/32", "1.2.3.4/0"], .blocklist)
+        XCTAssertTrue(p.pfRules.contains("{ 10.0.0.0/8, 2001:db8::/32, 192.0.2.7, 0.0.0.0/0 }"), p.pfRules)
     }
 
     func testBlocklistIgnoresLocalOption() throws {
@@ -28,8 +34,9 @@ final class BlockPlannerTests: XCTestCase {
 
     func testAllowlistLocalOff() throws {
         let p = try plan(["example.invalid"], .allowlist)
-        var exp = ["# jisei ruleset", "block return out proto tcp from any to any", "block return out proto udp from any to any"]
-        exp += pair("pass", "192.0.2.10") + pair("pass", "2001:db8::10")
+        var exp = ["# jisei ruleset", "table <jisei_any> persist { 192.0.2.10, 2001:db8::10 }",
+                   "block return out proto tcp from any to any", "block return out proto udp from any to any",
+                   "pass out proto { tcp udp } from any to <jisei_any>"]
         for port in [53, 123, 67, 68, 5353] { exp += ["udp", "tcp"].map { "pass out proto \($0) from any to any port \(port)" } }
         XCTAssertEqual(p.pfRules, exp.joined(separator: "\n") + "\n")
         XCTAssertEqual(p.hostsLines, [])
@@ -57,7 +64,7 @@ final class BlockPlannerTests: XCTestCase {
     }
 
     func testAnyWithPort() throws {
-        XCTAssertTrue(try plan(["*:443"], .blocklist).pfRules.contains("to any port 443\n"))
+        XCTAssertTrue(try plan(["*:443"], .blocklist).pfRules.contains("proto { tcp udp } from any to any port 443\n"))
     }
 
     func testRulesAreDeduped() throws {
@@ -70,9 +77,9 @@ final class BlockPlannerTests: XCTestCase {
         XCTAssertTrue(BlockPlanner.isGoogle("youtube.com"))
         XCTAssertFalse(BlockPlanner.isGoogle("example.invalid"))
         let allow = try plan(["google.com"], .allowlist).pfRules
-        XCTAssertTrue(allow.contains("from any to 74.125.0.0/16\n"))
-        XCTAssertTrue(allow.contains("from any to 2a00:1450::/32\n"))
-        XCTAssertTrue(allow.contains("from any to 23.236.48.0/20\n"))
+        XCTAssertTrue(allow.contains(" 74.125.0.0/16,"))
+        XCTAssertTrue(allow.contains(" 2a00:1450::/32,"))
+        XCTAssertTrue(allow.contains(" 23.236.48.0/20,"))
         XCTAssertFalse(allow.contains("/240"))
         // blocklist: Google is blocked by hosts only (legacy), not by IP range
         let block = try plan(["google.com"], .blocklist)
@@ -118,20 +125,22 @@ final class BypassCoverageTests: XCTestCase {
         for h in ["mask.icloud.com", "mask-h2.icloud.com", "use-application-dns.net", "dns.google", "cloudflare-dns.com"] {
             XCTAssertTrue(hostsHas(p, h), h)
         }
+        let tables = BlockPlan.tables(in: p.pfRules)
         for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "9.9.9.9"] {
-            for port in [443, 853] { for proto in ["tcp", "udp"] {
-                XCTAssertTrue(p.pfRules.contains("block return out proto \(proto) from any to \(ip) port \(port)\n"), "\(ip) \(port)")
-            } }
+            for port in [443, 853] {
+                XCTAssertTrue(tables.first { $0.name == "jisei_p\(port)" }?.members.contains(ip) == true, "\(ip) \(port)")
+                XCTAssertTrue(p.pfRules.contains("block return out proto { tcp udp } from any to <jisei_p\(port)> port \(port)\n"))
+            }
         }
         XCTAssertFalse(p.pfRules.contains("port 53"))
         XCTAssertFalse(p.pfRules.contains("port 80"))
         XCTAssertTrue(hostsHas(p, "example.invalid"))
     }
 
-    func testEveryRuleToResolverIPIsPort443Or853() throws {
+    func testEveryResolverIPIsOnlyInPort443Or853Tables() throws {
         let p = try plan(.blocklist)
-        for line in p.pfRules.split(separator: "\n") where line.contains("8.8.8.8") || line.contains("208.67.222.222") {
-            XCTAssertTrue(line.hasSuffix("port 443") || line.hasSuffix("port 853"), String(line))
+        for t in BlockPlan.tables(in: p.pfRules) where t.members.contains("8.8.8.8") || t.members.contains("208.67.222.222") {
+            XCTAssertTrue(["jisei_p443", "jisei_p853"].contains(t.name), t.name)
         }
     }
 
@@ -151,5 +160,19 @@ final class BypassCoverageTests: XCTestCase {
         let p = try plan(.blocklist, vpn: true)
         XCTAssertTrue(hostsHas(p, "nordvpn.com")); XCTAssertTrue(hostsHas(p, "mullvad.net"))
         XCTAssertEqual(p.pfRules, try plan(.blocklist).pfRules)   // hosts only
+    }
+
+    /// Jisei's own hosts lines make the system resolver answer 0.0.0.0 / :: / loopback; those must never reach pf tables.
+    func testSinkholeAndLoopbackResolverOutputIsDropped() throws {
+        let o = PlanOptions(allowLocalNetworks: false, includeCommonSubdomains: false)
+        let noisy = FakeResolver(["example.invalid": ["0.0.0.0", "::", "127.0.0.1", "::1", "93.184.216.34"]])
+        let clean = FakeResolver(["example.invalid": ["93.184.216.34"]])
+        let es = try BlockEntry.parseAll(["example.invalid"])
+        let p = BlockPlanner(resolver: noisy).plan(entries: es, mode: .blocklist, options: o)
+        XCTAssertEqual(p.pfRules, BlockPlanner(resolver: clean).plan(entries: es, mode: .blocklist, options: o).pfRules)
+        XCTAssertTrue(p.pfRules.contains("93.184.216.34"))
+        // user-typed loopback entries still work
+        let u = BlockPlanner(resolver: clean).plan(entries: try BlockEntry.parseAll(["127.0.0.1"]), mode: .blocklist, options: o)
+        XCTAssertTrue(u.pfRules.contains("127.0.0.1"))
     }
 }

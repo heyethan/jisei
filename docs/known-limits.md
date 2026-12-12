@@ -5,7 +5,7 @@ A Jisei block is hard to cancel, not impossible. Like SelfControl, it works on t
 ## What it blocks
 - **By address (pf):** while a block runs, Jisei resolves each blocked name to IP addresses and makes the packet filter reject traffic to them.
 - **By name (hosts):** blocked names also go into `/etc/hosts` pointing at nothing.
-- **Encrypted DNS (on by default for blocklist blocks):** the hosts file also covers iCloud Private Relay's opt-out names, Firefox's DoH canary name, and the DoH hostnames of Google, Cloudflare, Quad9, AdGuard and OpenDNS. pf rejects tcp/udp ports 443 and 853 to those resolvers' addresses. Port 53 is never touched, so normal DNS keeps working. Turn it off with `--no-encrypted-dns-block`.
+- **Encrypted DNS (on by default for blocklist blocks):** the hosts file also covers iCloud Private Relay's opt-out names, Firefox's DoH canary name, and the DoH hostnames of Google, Cloudflare, Quad9, AdGuard and OpenDNS. pf rejects tcp/udp ports 443 and 853 to those resolvers' addresses. Port 53 is never touched, so normal DNS keeps working. Turn it off with `--no-encrypted-dns-block`. Servers named by a system encrypted-DNS profile (`/Library/Managed Preferences/com.apple.dnsSettings.managed.plist`, also per user) are left unblocked, and the preview and status say so; app-installed DNS settings (NEDNSSettings) are not read.
 - **VPN websites (opt in):** `--block-vpn-sites` hosts-blocks the websites of a few big VPN providers, so signing up mid-block is harder.
 
 ## What can still get around it

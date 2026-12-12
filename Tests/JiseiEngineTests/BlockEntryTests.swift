@@ -59,7 +59,7 @@ final class BlockEntryTests: XCTestCase {
         var rng = SystemRandomNumberGenerator()
         let alphabet = Array("abcxyz019.-:/[]*_ ;\"'\n\t#{}$%\\äé") + ["2001:db8::", "192.0.2.", "/24", ":80"].flatMap { Array($0) }
         let planner = BlockPlanner(resolver: FakeResolver(["a.invalid": ["192.0.2.1"]]))
-        let ok = try! NSRegularExpression(pattern: "^(# jisei ruleset|(block return|pass) out proto (tcp|udp) from any to [0-9a-f:./]+( port [0-9]+)?|(block return|pass) out proto (tcp|udp) from any to any( port [0-9]+)?)$")
+        let ok = try! NSRegularExpression(pattern: "^(# jisei ruleset|table <jisei_(any|p[0-9]+)> persist \\{ [0-9a-f:./]+(, [0-9a-f:./]+)* \\}|(block return|pass) out proto \\{ tcp udp \\} from any to (<jisei_(any|p[0-9]+)>( port [0-9]+)?|any port [0-9]+)|(block return|pass) out proto (tcp|udp) from any to [0-9a-f:./]+( port [0-9]+)?|(block return|pass) out proto (tcp|udp) from any to any( port [0-9]+)?)$")
         for _ in 0..<20_000 {
             let s = String((0..<Int.random(in: 0...40, using: &rng)).map { _ in alphabet.randomElement(using: &rng)! })
             guard let e = try? BlockEntry.parse(s) else { continue }

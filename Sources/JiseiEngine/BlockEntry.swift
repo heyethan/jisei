@@ -77,7 +77,7 @@ public struct BlockEntry: Hashable {
 
         var v4 = in_addr(), v6 = in6_addr()
         if addr.contains(":") {
-            guard inet_pton(AF_INET6, addr, &v6) == 1 else { throw BlockEntryError.badAddress }
+            guard !addr.contains("%"), inet_pton(AF_INET6, addr, &v6) == 1 else { throw BlockEntryError.badAddress }
             var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
             guard inet_ntop(AF_INET6, &v6, &buf, socklen_t(buf.count)) != nil else { throw BlockEntryError.badAddress }
             return BlockEntry(target: .ipv6(String(cString: buf)), prefix: try prefixValue(max: 128), port: port)
@@ -97,8 +97,9 @@ public struct BlockEntry: Hashable {
             guard isValidHostname(base) else { throw BlockEntryError.badHostname }
             return BlockEntry(target: .wildcard(base), prefix: nil, port: port)
         }
-        guard isValidHostname(addr) else { throw BlockEntryError.badHostname }
-        return BlockEntry(target: .host(addr), prefix: nil, port: port)
+        let host = addr.hasSuffix(".") ? String(addr.dropLast()) : addr   // FQDN root dot
+        guard isValidHostname(host) else { throw BlockEntryError.badHostname }
+        return BlockEntry(target: .host(host), prefix: nil, port: port)
     }
 
     /// Lowercase LDH labels, 1-63 each, total <= 253, last label not all digits (so "1.2.3" is not a hostname).

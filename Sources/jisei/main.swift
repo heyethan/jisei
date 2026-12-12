@@ -27,7 +27,11 @@ func minutes(_ s: String?) -> Int {
 
 func ask(_ r: Request) -> Response {
     do { return try JiseiClient().send(r) }
-    catch { die("cannot reach the Jisei daemon (\(error)). Install it with: sudo jisei install") }
+    catch let e as POSIXError where [.ENOENT, .ECONNREFUSED].contains(e.code) {
+        die("cannot reach the Jisei daemon (\(e)). Install it with: sudo jisei install")
+    } catch let e as Frame.Err where e == .io || e == .closed {
+        die("the Jisei daemon did not answer in time; it may still be working: check `jisei status`")
+    } catch { die("cannot talk to the Jisei daemon (\(error))") }
 }
 
 func fmt(_ s: Double) -> String { "\(Int(s) / 3600)h \(Int(s) % 3600 / 60)m \(Int(s) % 60)s" }
@@ -86,7 +90,11 @@ func install() {
         try plist.write(toFile: Paths.plist, atomically: true, encoding: .utf8)
         try chownRoot(Paths.plist, 0o644)
     } catch { die("install failed: \(error)") }
-    guard let r = shell("/bin/launchctl", ["bootstrap", "system", Paths.plist]), r.exitCode == 0 else { die("launchctl bootstrap failed") }
+    // bootout returns before launchd has finished removing the old job; bootstrapping too early fails (EIO).
+    for _ in 0..<40 where shell("/bin/launchctl", ["print", "system/\(Paths.label)"])?.exitCode == 0 { Thread.sleep(forTimeInterval: 0.25) }
+    var boot = shell("/bin/launchctl", ["bootstrap", "system", Paths.plist])
+    for _ in 0..<4 where boot?.exitCode != 0 { Thread.sleep(forTimeInterval: 1); boot = shell("/bin/launchctl", ["bootstrap", "system", Paths.plist]) }
+    guard let r = boot, r.exitCode == 0 else { die("launchctl bootstrap failed: \(boot?.stderr ?? "no output")") }
     for _ in 0..<20 { if blockActive() != nil { print("installed; daemon is running"); exit(0) }; Thread.sleep(forTimeInterval: 0.25) }
     die("installed, but the daemon did not answer; see \(Paths.logFile)")
 }
@@ -109,6 +117,7 @@ func uninstall() {
     do { try PFController(anchor: Paths.anchor, runner: SystemProcessRunner(), tokenFile: stateDir.appendingPathComponent("pf-token")).clear() }
     catch { print("warning: pf clear failed: \(error)") }
     do { try HostsController(path: URL(fileURLWithPath: Paths.hosts)).remove() } catch { print("warning: hosts cleanup failed: \(error)") }
+    _ = shell("/usr/bin/killall", ["-HUP", "mDNSResponder"])   // pf may have blocked the system resolver; best effort
     for p in [Paths.helper, Paths.plist, Paths.socket, Paths.logFile, Paths.stateDir] { try? FileManager.default.removeItem(atPath: p) }
     print("uninstalled")
     exit(0)
@@ -126,6 +135,7 @@ func readText(_ path: String) -> String {
 func readEntries(_ path: String) -> [String] {
     let r = EntryReport(text: readText(path))
     print(r.summary)
+    if let t = r.truncatedReason { die("refused: \(t); nothing sent") }
     if r.accepted.isEmpty { die("no valid entries; nothing sent") }
     return r.accepted
 }

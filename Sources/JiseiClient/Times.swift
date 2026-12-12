@@ -1,6 +1,7 @@
 import Foundation
 
 private let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+private let fullDayNames = ["sun": "sunday", "mon": "monday", "tue": "tuesday", "wed": "wednesday", "thu": "thursday", "fri": "friday", "sat": "saturday"]
 
 /// "5pm", "5:30pm", "5:30 pm", "17:00". A bare number is ambiguous and refused.
 public func parseClock(_ s: String) -> (hour: Int, minute: Int)? {
@@ -21,7 +22,7 @@ public func secondsUntil(_ spec: String, now: Date, calendar: Calendar = .curren
     guard let next = calendar.nextDate(after: now, matching: DateComponents(hour: c.hour, minute: c.minute, second: 0), matchingPolicy: .nextTime) else {
         throw CLIError("cannot work out when \(spec) next occurs")
     }
-    let s = Int(next.timeIntervalSince(now))
+    let s = Int(next.timeIntervalSince(now).rounded(.up))
     guard (60...86_400).contains(s) else { throw CLIError("\(spec) is \(s < 60 ? "less than a minute" : "more than 24 hours") away; a block must last 1 minute to 24 hours") }
     return s
 }
@@ -48,7 +49,7 @@ public func fmt12(hhmm: String) -> String {
 /// "mon,tue" -> [2, 3] (Foundation numbering, 1 = Sunday)
 public func parseDays(_ s: String) throws -> [Int] {
     let days = try s.lowercased().split(separator: ",").map { d -> Int in
-        guard let i = dayNames.firstIndex(where: { $0.lowercased() == d.prefix(3) }), d.count >= 3 else { throw CLIError("unknown day \"\(d)\"; use mon,tue,...") }
+        guard let i = dayNames.firstIndex(where: { let n = $0.lowercased(); return d == n || d == fullDayNames[n]! }) else { throw CLIError("unknown day \"\(d)\"; use mon,tue,...") }
         return i + 1
     }
     guard !days.isEmpty else { throw CLIError("--days needs at least one day") }

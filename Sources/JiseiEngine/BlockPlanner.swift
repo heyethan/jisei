@@ -10,11 +10,17 @@ public struct PlanOptions: Equatable {
     public var blockEncryptedDNS: Bool
     /// #16: hosts lines for consumer VPN websites. Blocklist mode only.
     public var blockVPNSites: Bool
-    public init(allowLocalNetworks: Bool, includeCommonSubdomains: Bool, blockEncryptedDNS: Bool = true, blockVPNSites: Bool = false) {
+    /// L5: the system's own encrypted-DNS servers (managed DNSSettings); left out of the encrypted-DNS block so name resolution survives.
+    public var exemptAddresses: Set<String>
+    public var exemptHostnames: Set<String>
+    public init(allowLocalNetworks: Bool, includeCommonSubdomains: Bool, blockEncryptedDNS: Bool = true, blockVPNSites: Bool = false,
+                exemptAddresses: Set<String> = [], exemptHostnames: Set<String> = []) {
         self.allowLocalNetworks = allowLocalNetworks
         self.includeCommonSubdomains = includeCommonSubdomains
         self.blockEncryptedDNS = blockEncryptedDNS
         self.blockVPNSites = blockVPNSites
+        self.exemptAddresses = exemptAddresses
+        self.exemptHostnames = exemptHostnames
     }
 }
 
@@ -22,6 +28,30 @@ public struct BlockPlan: Equatable {
     public var pfRules: String      // anchor-ready text, "\n"-terminated lines
     public var hostsLines: [String] // sorted, without trailing newline
     public init(pfRules: String, hostsLines: [String]) { self.pfRules = pfRules; self.hostsLines = hostsLines }
+
+    /// `table <name> persist { a, b }` -> (name, members); nil for any other line.
+    static func parseTable(_ line: String) -> (name: String, members: [String])? {
+        guard line.hasPrefix("table <"), let gt = line.firstIndex(of: ">"), let open = line.range(of: "{ "), let close = line.range(of: " }", options: .backwards) else { return nil }
+        return (String(line[line.index(line.startIndex, offsetBy: 7)..<gt]), line[open.upperBound..<close.lowerBound].components(separatedBy: ", "))
+    }
+
+    /// Tables defined in a rules text, in order.
+    public static func tables(in rules: String) -> [(name: String, members: [String])] { rules.split(separator: "\n").compactMap { parseTable(String($0)) } }
+
+    /// Grow-only merge for re-resolution: everything in `a`, plus what only `b` has. Identical inputs give `a` back unchanged.
+    public static func union(_ a: String, _ b: String) -> String {
+        var comments: [String] = [], names: [String] = [], members: [String: [String]] = [:], rules: [String] = []
+        var seen = Set<String>(), seenMember = Set<String>()
+        for line in (a + b).split(separator: "\n").map(String.init) {
+            if let t = parseTable(line) {
+                if members[t.name] == nil { names.append(t.name); members[t.name] = [] }
+                for m in t.members where seenMember.insert(t.name + " " + m).inserted { members[t.name]!.append(m) }
+            } else if seen.insert(line).inserted {
+                if line.hasPrefix("#") { comments.append(line) } else { rules.append(line) }
+            }
+        }
+        return (comments + names.map { "table <\($0)> persist { \(members[$0]!.joined(separator: ", ")) }" } + rules).joined(separator: "\n") + "\n"
+    }
 }
 
 /// The only place pf and hosts text is produced. Inputs are parsed `BlockEntry` values and
@@ -35,6 +65,13 @@ public struct BlockPlanner {
     static let commonPrefixes = ["www", "m"]
     static let localNetworks = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                                 "169.254.0.0/16", "::1", "fe80::/10"]
+    /// Resolver output that Jisei's own hosts lines (0.0.0.0 / ::) or loopback produce; never a real destination.
+    /// User-typed IP entries bypass this (they come from BlockEntry parsing, not the resolver).
+    static func isSinkholeOrLoopback(_ a: String) -> Bool {
+        let l = a.lowercased()
+        return l == "0.0.0.0" || l == "::" || l == "::1" || l.hasPrefix("127.")
+            || l == "0:0:0:0:0:0:0:0" || l == "0:0:0:0:0:0:0:1"
+    }
     static let infraPorts = [53, 123, 67, 68, 5353]
     static let googleRegex = try! NSRegularExpression(
         pattern: "^([a-z0-9]+\\.)*(google|youtube|picasa|sketchup|blogger|blogspot)\\.([a-z]{1,3})(\\.[a-z]{1,3})?$")
@@ -201,6 +238,21 @@ public struct BlockPlanner {
                                 "147.75.208.0/20", "157.240.0.0/16", "173.252.64.0/18", "179.60.192.0/22",
                                 "185.60.216.0/22", "185.89.216.0/22", "199.201.64.0/22", "204.15.20.0/22"]
 
+    /// Canonical "addr[/len]" with host bits cleared (pf tables want network addresses); full-length prefixes are dropped.
+    /// `s` may already carry "/len" (built-in CIDR lists); it is validated input either way.
+    static func network(_ s: String, _ prefix: Int?) -> String {
+        let p = s.split(separator: "/", maxSplits: 1)
+        let addr = String(p[0]), len = p.count == 2 ? Int(p[1]) : prefix
+        let fam = addr.contains(":") ? AF_INET6 : AF_INET, n = fam == AF_INET6 ? 16 : 4
+        var b = [UInt8](repeating: 0, count: 16)
+        guard inet_pton(fam, addr, &b) == 1 else { return s }
+        if let l = len { for i in 0..<n { b[i] &= UInt8(truncatingIfNeeded: 0xFF << (8 - max(0, min(8, l - 8 * i)))) } }
+        var out = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        inet_ntop(fam, b, &out, socklen_t(out.count))
+        let a = String(cString: out)
+        return len == nil || len == n * 8 ? a : "\(a)/\(len!)"
+    }
+
     static func isGoogle(_ host: String) -> Bool {
         googleRegex.firstMatch(in: host, range: NSRange(host.startIndex..., in: host)) != nil
     }
@@ -214,8 +266,8 @@ public struct BlockPlanner {
             guard options.includeCommonSubdomains else { return out }
             if h.hasPrefix("www.") { out.append(String(h.dropFirst(4))) }
             else { out += Self.commonPrefixes.map { "\($0).\(h)" } }
-            if h.hasSuffix("twitter.com") { out.append("api.twitter.com") }
-            if h.hasSuffix("netflix.com") { out += ["assets.nflxext.com", "codex.nflxext.com", "nflxext.com"] }
+            if h == "twitter.com" || h.hasSuffix(".twitter.com") { out.append("api.twitter.com") }
+            if h == "netflix.com" || h.hasSuffix(".netflix.com") { out += ["assets.nflxext.com", "codex.nflxext.com", "nflxext.com"] }
             return out
         default: return []
         }
@@ -223,13 +275,16 @@ public struct BlockPlanner {
 
     /// Re-run with a fresh Resolver to pick up changed IPs (#15); the caller re-applies the result.
     public func plan(entries: [BlockEntry], mode: BlockMode, options: PlanOptions) -> BlockPlan {
-        var targets: [String] = []   // "addr[/n]" + optional " port p" strings, ordered, deduped below
+        // L1: addresses go into one pf table per port group (nil = every port), so 10k entries stay a handful of rules.
+        var order: [Int?] = [], members: [Int?: [String]] = [:], anyPorts: [Int] = []
+        var seen = Set<String>()
         var hosts = Set<String>()
         func add(_ addr: String, _ prefix: Int?, _ port: Int?) {
-            var t = addr
-            if let p = prefix { t += "/\(p)" }
-            if let p = port { t += " port \(p)" }
-            targets.append(t)
+            if addr == "any" { if let p = port, !anyPorts.contains(p) { anyPorts.append(p) }; return }
+            let m = Self.network(addr, prefix)
+            guard seen.insert("\(port ?? 0) \(m)").inserted else { return }
+            if members[port] == nil { order.append(port) }
+            members[port, default: []].append(m)
         }
         for e in entries {
             switch e.target {
@@ -240,17 +295,17 @@ public struct BlockPlanner {
                 for n in names {
                     if Self.isGoogle(n) {
                         // allowlist: pass Google's published ranges; blocklist: hosts-level only (legacy)
-                        if mode == .allowlist { Self.googleCIDRs.forEach { add($0, nil, nil) } }
+                        if mode == .allowlist { Self.googleCIDRs.forEach { add($0, nil, e.port) } }
                     } else {
                         for ip in resolver.resolve(n) {
                             if let r = try? BlockEntry.parse(ip) {
-                                switch r.target { case .ipv4(let a), .ipv6(let a): add(a, nil, e.port); default: break }
+                                switch r.target { case .ipv4(let a), .ipv6(let a): if !Self.isSinkholeOrLoopback(a) { add(a, nil, e.port) }; default: break }
                             }
                         }
                     }
                     if mode == .blocklist, e.port == nil { hosts.insert(n) }
                 }
-                if options.includeCommonSubdomains, case .host(let h) = e.target, h.hasSuffix("facebook.com") {
+                if options.includeCommonSubdomains, case .host(let h) = e.target, (h == "facebook.com" || h.hasSuffix(".facebook.com")) {
                     Self.facebookCIDRs.forEach { add($0, nil, nil) }
                 }
             }
@@ -258,21 +313,23 @@ public struct BlockPlanner {
 
         if mode == .blocklist {
             if options.blockEncryptedDNS {
-                hosts.formUnion(BypassTables.encryptedDNSHostnames)
-                for ip in BypassTables.encryptedDNSAddresses { for p in BypassTables.encryptedDNSPorts { add(ip, nil, p) } }
+                hosts.formUnion(Set(BypassTables.encryptedDNSHostnames).subtracting(options.exemptHostnames))
+                for ip in BypassTables.encryptedDNSAddresses where !options.exemptAddresses.contains(ip) {
+                    for p in BypassTables.encryptedDNSPorts { add(ip, nil, p) }
+                }
             }
             if options.blockVPNSites { hosts.formUnion(BypassTables.vpnSiteHostnames) }
         }
 
         var lines: [String] = ["# jisei ruleset"]
         let verb = mode == .allowlist ? "pass" : "block return"
+        func table(_ port: Int?) -> String { port.map { "jisei_p\($0)" } ?? "jisei_any" }
+        for port in order { lines.append("table <\(table(port))> persist { \(members[port]!.joined(separator: ", ")) }") }
         if mode == .allowlist {
             lines += ["block return out proto tcp from any to any", "block return out proto udp from any to any"]
         }
-        var seen = Set<String>()
-        for t in targets where seen.insert(t).inserted {
-            for proto in ["tcp", "udp"] { lines.append("\(verb) out proto \(proto) from any to \(t)") }
-        }
+        for port in order { lines.append("\(verb) out proto { tcp udp } from any to <\(table(port))>" + (port.map { " port \($0)" } ?? "")) }
+        for p in anyPorts { lines.append("\(verb) out proto { tcp udp } from any to any port \(p)") }
         if mode == .allowlist {
             if options.allowLocalNetworks {
                 for n in Self.localNetworks { for proto in ["tcp", "udp"] { lines.append("pass out proto \(proto) from any to \(n)") } }

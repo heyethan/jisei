@@ -28,7 +28,11 @@ final class DaemonTests: XCTestCase {
             if args == ["-E"] { return ProcessResult(stderr: "Token : 42\n") }
             if args == ["-s", "info"] { return ProcessResult(stdout: pfEnabled ? "Status: Enabled\n" : "Status: Disabled\n") }
             if args.suffix(2) == ["-s", "rules"] { return ProcessResult(stdout: anchorRules) }
-            if args.first == "-a", args.contains("-f"), let f = args.last, let t = try? String(contentsOfFile: f, encoding: .utf8) { anchorRules = t }
+            if args.suffix(2) == ["-T", "show"] {   // pfctl -a <anchor> -t <name> -T show
+                let t = BlockPlan.tables(in: anchorRules).first { $0.name == args[args.count - 3] }
+                return ProcessResult(stdout: (t?.members ?? []).map { "   " + $0 + "\n" }.joined())
+            }
+            if args.first == "-a", args.contains("-f"), !args.contains("-T"), let f = args.last, let t = try? String(contentsOfFile: f, encoding: .utf8) { anchorRules = t }
             if args.suffix(2) == ["-F", "all"] { anchorRules = "" }
             return ProcessResult()
         }

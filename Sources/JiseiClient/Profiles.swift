@@ -19,6 +19,8 @@ public struct ProfileStore {
     }
     public func save(_ name: String, _ p: Profile) throws {
         let f = try file(name)
+        // APFS is case-insensitive: 'work' would silently overwrite 'Work'
+        if let other = list().first(where: { $0 != name && $0.lowercased() == name.lowercased() }) { throw CLIError("a profile named \(other) already exists; names that differ only in case are the same file") }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
         try e.encode(p).write(to: f, options: .atomic)

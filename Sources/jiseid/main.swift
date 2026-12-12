@@ -11,6 +11,9 @@ func log(_ m: String) {
 guard geteuid() == 0 else { log("must run as root"); exit(1) }
 #endif
 
+// A client that vanishes before the reply must not kill the daemon.
+signal(SIGPIPE, SIG_IGN)
+
 let stateDir = URL(fileURLWithPath: Paths.stateDir)
 do {
     try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
@@ -24,6 +27,7 @@ let daemon = Daemon(
     hosts: HostsController(path: URL(fileURLWithPath: Paths.hosts)),
     resolver: SystemResolver(),
     bypassCheck: NetworkBypassDetector(runner: SystemProcessRunner()).warnings,
+    systemDNS: { SystemDNS.encryptedServers() },
     log: log)
 daemon.start()
 

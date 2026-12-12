@@ -45,7 +45,9 @@ final class RootIntegrationTests: XCTestCase {
         XCTAssertTrue(connectsToLoopback(port: port), "baseline")
         try pf.apply(plan.pfRules)
         XCTAssertFalse(connectsToLoopback(port: port), "blocked")
-        XCTAssertTrue(try pf.verify(plan.pfRules))
+        let shown = try SystemProcessRunner().run("/sbin/pfctl", ["-a", pf.anchor, "-s", "rules"], timeout: 10).stdout
+        let info = try SystemProcessRunner().run("/sbin/pfctl", ["-s", "info"], timeout: 10).stdout.prefix(40)
+        XCTAssertTrue(try pf.verify(plan.pfRules), "planned:\n\(plan.pfRules)\npfctl -sr:\n\(shown)\ninfo: \(info)")
         // flushed externally -> verify must notice
         _ = try SystemProcessRunner().run("/sbin/pfctl", ["-a", pf.anchor, "-F", "all"], timeout: 10)
         XCTAssertFalse(try pf.verify(plan.pfRules))

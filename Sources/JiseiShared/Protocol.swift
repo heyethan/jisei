@@ -7,7 +7,7 @@ public enum Strictness: String, Codable { case locked, gentle }
 
 /// Names of profiles and schedules.
 public func isValidName(_ s: String) -> Bool {
-    (1...64).contains(s.count) && s.utf8.allSatisfy { ($0 | 0x20 >= 97 && $0 | 0x20 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 32 || $0 == 95 || $0 == 45 }
+    (1...64).contains(s.count) && s.first != " " && s.last != " " && s.utf8.allSatisfy { ($0 | 0x20 >= 97 && $0 | 0x20 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 32 || $0 == 95 || $0 == 45 }
 }
 
 /// A recurring block. `weekdays` use Foundation numbering (1 = Sunday ... 7 = Saturday); `start` is local "HH:MM", 24 h.
